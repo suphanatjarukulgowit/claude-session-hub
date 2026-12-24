@@ -39,7 +39,14 @@ h1, h2, h3, p { margin: 0; }
 .session-row { display: flex; align-items: flex-start; }
 .fold { flex: none; width: 22px; margin: 7px -4px 0 0; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--muted); line-height: 22px; }
 .fold:hover:not(:disabled) { background: var(--raised); color: var(--ink); }
-.session-list h2 { font-size: 13px; font-weight: 600; color: var(--muted); padding: 14px 8px 4px; }
+.session-list h2 { padding: 8px 0 2px; font-size: 13px; }
+.project { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-weight: 600; text-align: left; }
+.project:hover:not(:disabled) { background: var(--raised); color: var(--ink); }
+.project:disabled, .fold:disabled { opacity: 1; }
+.project .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project .count { margin-left: auto; }
+.chevron { flex: none; display: inline-block; width: 11px; height: 11px; background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 2 4 4-4 4'/%3E%3C/svg%3E") center / contain no-repeat; }
+[aria-expanded="true"] > .chevron { transform: rotate(90deg); }
 .session { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; flex: 1; min-width: 0; padding: 8px; border: 0; border-radius: 8px; background: none; text-align: left; }
 .session:hover { background: var(--raised); }
 .session[aria-current] { background: var(--raised); box-shadow: inset 3px 0 var(--action); }
@@ -71,8 +78,9 @@ h1, h2, h3, p { margin: 0; }
 .option, .button { padding: 5px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); text-align: left; }
 .option:hover, .button:hover:not(:disabled) { border-color: var(--action); }
 .option small { display: block; color: var(--muted); }
+.option[aria-pressed="true"] { border-color: var(--action); box-shadow: inset 0 0 0 1px var(--action); }
 .button.primary { background: var(--action); border-color: var(--action); color: var(--on-action); font-weight: 600; }
-.composer { display: grid; gap: 8px; }
+.composer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .composer textarea { width: 100%; min-height: 72px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); resize: vertical; }
 .error { color: var(--error); overflow-wrap: anywhere; }
 .empty { padding: 48px 20px; text-align: center; color: var(--muted); }
@@ -116,7 +124,31 @@ pre code { padding: 0; background: none; }
 
 .more { margin-bottom: 16px; }
 .part-of { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.target { display: flex; gap: 8px; align-items: center; color: var(--muted); }
-.target select { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); color: var(--ink); font: inherit; }
+.with-questions { grid-template-columns: minmax(0, 1fr) clamp(320px, 27vw, 420px); }
+.with-questions > header { grid-column: 1 / -1; }
+.questions { grid-area: 2 / 2 / 4 / 3; min-height: 0; overflow-y: auto; border-left: 1px solid var(--line); background: var(--panel); }
+.questions > header { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 52px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.questions h2 { font-size: 15px; }
+.questions > header .button { white-space: nowrap; }
+.questions .ask { font-size: 15px; }
+
+/* The question menu, after the pop-up menu of iOS. */
+.target-button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--raised); text-align: left; }
+.target-button:hover, .target-button[aria-expanded="true"] { background: color-mix(in srgb, var(--raised), var(--ink) 6%); }
+.target-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--action); }
+.target-button::after, .menu [role="option"]::before { content: ""; flex: none; background: currentColor; mask: var(--mark) center / contain no-repeat; }
+.target-button::after { --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 16' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 5.5 5 2l3.5 3.5M1.5 10.5 5 14l3.5-3.5'/%3E%3C/svg%3E"); width: 10px; height: 16px; color: var(--action); }
+.menu { position: fixed; z-index: 5; overflow-y: auto; border-radius: 14px; background: light-dark(rgb(250 251 252 / .82), rgb(44 52 62 / .82)); -webkit-backdrop-filter: blur(28px) saturate(1.8); backdrop-filter: blur(28px) saturate(1.8); box-shadow: 0 0 0 .5px light-dark(rgb(0 0 0 / .14), rgb(255 255 255 / .16)), 0 12px 44px rgb(0 0 0 / .32); transform-origin: 85% 100%; }
+.menu.appear { animation: menu-in .22s cubic-bezier(.2, .9, .3, 1.15); }
+@keyframes menu-in { from { opacity: 0; transform: scale(.86); } }
+.menu [role="option"] { position: relative; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 10px 16px 10px 12px; cursor: pointer; }
+.menu [role="option"]::before { --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 8.5 3.5 4L13 4'/%3E%3C/svg%3E"); width: 15px; height: 15px; visibility: hidden; }
+.menu [aria-selected="true"]::before { visibility: visible; }
+.menu [role="option"] span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+.menu [role="option"] + [role="option"] { border-top: 1px solid light-dark(rgb(0 0 0 / .1), rgb(255 255 255 / .1)); }
+.menu [role="option"]:last-child:not(:first-child) { border-top: 8px solid light-dark(rgb(0 0 0 / .07), rgb(0 0 0 / .24)); }
+.menu [role="option"]:hover, .menu [role="option"]:focus { outline: none; background: light-dark(rgb(0 0 0 / .07), rgb(255 255 255 / .1)); }
+.menu [role="option"]:focus-visible { box-shadow: inset 0 0 0 2px var(--action); }
+@media (prefers-reduced-motion: reduce) { .menu.appear { animation: none; } }
 .waiting { position: relative; }
 .waiting > .button { position: absolute; top: 8px; right: 28px; }

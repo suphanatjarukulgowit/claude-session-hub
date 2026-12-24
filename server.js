@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createJournal } from './src/journal.js'
-import { replyQuote, resolveQuestions, yesOrNo } from './src/questions.js'
+import { answersFit, replyQuote, resolveQuestions, yesOrNo } from './src/questions.js'
 import { createSender, SendError } from './src/send.js'
 import { createSessionStore, liveProcesses } from './src/sessions.js'
 import { createTypist } from './src/typist.js'
@@ -25,8 +25,11 @@ const sender = createSender({ journal, isLive: async (id) => (await liveProcesse
 const typist = createTypist()
 let version = ''
 let signedIn = false
+// Changes with the files of the page, so that a page left open can load itself again.
+let pageVersion = ''
 
 async function refresh() {
+  pageVersion = (await Promise.all(['index.html', 'app.js', 'style.css'].map(async (file) => (await stat(path.join(ROOT, 'public', file))).mtimeMs))).join('-')
   await store.refresh()
   // The app keeps only its newest note, and the next Auto-fix turn overwrites it.
   for (const { action } of store.all()) if (action) await journal.addAction(action)
@@ -53,7 +56,7 @@ function snapshot() {
   }
   sessions.sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''))
   questions.sort((a, b) => b.at.localeCompare(a.at))
-  return { sessions, questions, signedIn }
+  return { sessions, questions, signedIn, pageVersion }
 }
 
 function publish() {
@@ -95,6 +98,7 @@ async function handle(request, response) {
     if (request.headers['x-hub-token'] !== TOKEN) return reply(response, 403, { error: 'Reload the page and try again.' })
     if (pathname === '/api/questions/status') return markQuestions(response, await body(request))
     if (parts[1] === 'sessions' && parts[3] === 'send') return sendMessage(response, parts[2], await body(request))
+    if (parts[1] === 'sessions' && parts[3] === 'answer') return answerPrompt(response, parts[2], await body(request))
     if (parts[1] === 'sessions' && parts[3] === 'stop') return reply(response, 200, { stopped: sender.stop(parts[2]) })
   }
   reply(response, 404, { error: 'Not found' })
@@ -148,6 +152,25 @@ async function sendMessage(response, id, { text, questionId, composer }) {
     if (!(error instanceof SendError)) throw error
     reply(response, 409, { error: error.message })
   }
+}
+
+// Claude takes the answer to a question it holds open only in its own card, all parts at once.
+async function answerPrompt(response, id, { questionId, answers }) {
+  await refresh()
+  const session = store.get(id)
+  const question = session && questionsOf(session).find((other) => other.id === questionId)
+  const { state, link } = session?.summary ?? {}
+  if (question?.kind !== 'picker' || question.status !== 'pending' || state !== 'waiting' || !link) return reply(response, 409, { error: 'Claude is no longer waiting for this answer.' })
+  if (!answersFit(question.parts, answers)) return reply(response, 422, { error: 'Pick an answer to every question first.' })
+  try {
+    await typist.pick({ questions: question.parts.map((part, i) => ({ ...part, chosen: answers[i] })), link, sessionId: id, cliSessionId: session.cliSessionId })
+  } catch (error) {
+    if (!(error instanceof SendError)) throw error
+    return reply(response, 409, { error: error.message })
+  }
+  await journal.addMarks({ id: question.id, status: 'solved', at: new Date().toISOString(), answer: answers.flat().join(' · ') })
+  publish()
+  reply(response, 200, { delivered: true })
 }
 
 function subscribe(request, response) {

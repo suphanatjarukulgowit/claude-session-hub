@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { replyQuote, resolveQuestions, similarity, yesOrNo } from '../src/questions.js'
+import { replyQuote, resolveQuestions, similarity, yesOrNo, answersFit } from '../src/questions.js'
 import { closingQuestion, createTranscript } from '../src/transcript.js'
 
 let clock = 0
@@ -185,4 +185,10 @@ test('an answer the hub sent in the app counts before the busy session writes it
   assert.deepEqual([question.status, question.solvedBy, question.answer], ['solved', 'reply', 'yes'])
   const other = says('Drop the unused index?')
   assert.deepEqual(pending([asked, other, human(`${replyQuote('Rename the old column?')}yes`)], { marks }), ['Drop the unused index?'])
+})
+
+test('answers fit only when every part has a known choice, and one unless it takes several', () => {
+  const parts = [{ options: [{ label: 'A' }, { label: 'B' }], multiSelect: false }, { options: [{ label: 'C' }, { label: 'D' }], multiSelect: true }]
+  assert.equal(answersFit(parts, [['A'], ['C', 'D']]), true)
+  for (const wrong of [undefined, [['A']], [['A'], []], [['A', 'B'], ['C']], [['A'], ['E']], [['A'], ['C', 'C']], ['A', 'C']]) assert.equal(answersFit(parts, wrong), false)
 })

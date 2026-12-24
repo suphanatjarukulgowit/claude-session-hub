@@ -12,6 +12,15 @@ test('hands the message and its session to the helper', async () => {
   assert.deepEqual({ ...message, ...jobs[0] }, jobs[0])
 })
 
+test('hands the chosen answers to the helper, and no message to type', async () => {
+  const jobs = []
+  const { text, ...session } = message
+  const questions = [{ text: 'Which?', multiSelect: false, options: [{ label: 'A' }], chosen: ['A'] }]
+  await createTypist({ launch: async (job) => jobs.push(job) && { ok: true } }).pick({ ...session, questions })
+  assert.deepEqual(jobs[0].questions, questions)
+  assert.equal('text' in jobs[0], false)
+})
+
 test('a refused message says why, and names the macOS setting when that is what is missing', async () => {
   const refuse = (result) => createTypist({ launch: async () => ({ ok: false, ...result }) }).type(message)
   await assert.rejects(refuse({ code: 'draft', error: 'There is already text.' }), { constructor: SendError, message: 'There is already text.' })

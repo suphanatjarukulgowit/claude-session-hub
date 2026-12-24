@@ -19,6 +19,15 @@ export function replyQuote(question) {
   return `${REPLY_PREFIX}"${oneLine(question)}"\n\n`
 }
 
+// One list of chosen labels for each part, with a single label unless the part takes several.
+export function answersFit(parts, answers) {
+  return Array.isArray(answers) && answers.length === parts.length && parts.every(({ options, multiSelect }, i) => {
+    const chosen = answers[i]
+    const isKnown = (label) => options.some((option) => option.label === label)
+    return Array.isArray(chosen) && chosen.length > 0 && (multiSelect || chosen.length === 1) && new Set(chosen).size === chosen.length && chosen.every(isKnown)
+  })
+}
+
 const oneLine = (text) => text.trim().replace(/\s+/g, ' ')
 
 export function resolveQuestions(events, { marks = [], actions = [] } = {}) {

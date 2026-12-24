@@ -10,24 +10,32 @@ let loaded = false
 const drafts = new Map(stored('drafts'))
 const replying = new Set(stored('replying'))
 const settledJobs = new Set(stored('settledJobs'))
-const collapsed = new Set(stored('collapsed'))
+// Folded projects and main sessions, kept when the app is closed.
+const collapsed = new Set(stored('collapsed', localStorage))
 // The box whose message is being put in the Claude app, one at a time.
 let typing = null
 // The question each chat box answers, fixed once the user starts typing: '' for none.
 const targets = new Map(stored('targets'))
+// What is picked so far of a question Claude holds open, a list of labels for each of its parts.
+const picks = new Map(stored('picks'))
 const errors = new Map()
+// The chat box whose question menu is open.
+let openMenu = null
+// Room for a session's questions beside its chat. Without it they fold up above the chat box.
+const wide = matchMedia('(min-width: 1160px)')
 let search = ''
 let showArchived = false
 
 const STATE_LABELS = { working: 'Claude is working', waiting: 'Waiting in the app', open: 'Open in the app', closed: 'Closed', sending: 'Sending your reply' }
 const SOLVED_LABELS = { reply: 'You replied', picker: 'You chose', hand: 'You marked it solved' }
 
-function stored(name) {
-  return JSON.parse(sessionStorage.getItem(name) ?? '[]')
+function stored(name, storage = sessionStorage) {
+  return JSON.parse(storage.getItem(name) ?? '[]')
 }
 
 function store() {
-  for (const [name, value] of Object.entries({ drafts, replying, settledJobs, collapsed, targets })) sessionStorage.setItem(name, JSON.stringify([...value]))
+  for (const [name, value] of Object.entries({ drafts, replying, settledJobs, targets, picks })) sessionStorage.setItem(name, JSON.stringify([...value]))
+  localStorage.setItem('collapsed', JSON.stringify([...collapsed]))
 }
 
 // ---------- DOM helpers. Text always goes in as text, never as HTML.
@@ -144,7 +152,10 @@ function route() {
 async function refresh() {
   const { view, id } = route()
   try {
-    state = await request('/api/state')
+    const next = await request('/api/state')
+    // The hub was updated while this page was open. What was typed or picked is kept.
+    if (state.pageVersion && next.pageVersion !== state.pageVersion && !typing) return location.reload()
+    state = next
     if (view === 'session') chat = { id, ...(await request(`/api/sessions/${encodeURIComponent(id)}`)) }
     loaded = true
     state.sessions.forEach(settle)
@@ -220,6 +231,24 @@ async function send(session, question, key) {
   await refresh()
 }
 
+async function sendPicks(session, question) {
+  const key = question.id
+  if (typing) return
+  typing = key
+  errors.delete(key)
+  render()
+  try {
+    await request(`/api/sessions/${encodeURIComponent(session.id)}/answer`, { questionId: key, answers: picks.get(key) })
+    picks.delete(key)
+    store()
+    notify(`Answered in "${session.title}".`)
+  } catch (error) {
+    errors.set(key, error.message)
+  }
+  typing = null
+  await refresh()
+}
+
 const sendsHere = (session) => session.state === 'closed' && state.signedIn
 // Return would answer a prompt that is waiting in the app.
 const sendsInApp = (session) => Boolean(session.link) && !sendsHere(session) && session.state !== 'waiting'
@@ -247,18 +276,71 @@ function sessionState(session) {
 function chatTarget(session, pending) {
   const chosen = targets.get(chatKey(session))
   if (chosen === '') return null
-  return state.questions.find((question) => question.id === chosen) ?? pending[0] ?? null
+  const question = state.questions.find((other) => other.id === chosen)
+  // One that was solved meanwhile stays only for the words already typed to it.
+  return (question?.status === 'pending' || drafts.get(chatKey(session)) ? question : null) ?? pending[0] ?? null
 }
 
 function targetPicker(session, pending, target) {
   const key = chatKey(session)
   const choices = target && !pending.includes(target) ? [target, ...pending] : pending
   if (!choices.length) return null
-  const shorten = (text) => (text.length > 110 ? `${text.slice(0, 110)}…` : text).replace(/[*`\n]+/g, ' ')
-  return h('label', { className: 'target small' }, 'Answering',
-    h('select', { 'data-key': `target:${key}`, onchange: (event) => { targets.set(key, event.target.value); store(); render() } },
-      choices.map((question) => h('option', { value: question.id, selected: question === target }, shorten(question.text))),
-      h('option', { value: '', selected: !target }, 'No question, just a message')))
+  const plain = (text) => text.replace(/[*`]+/g, '').replace(/\s+/g, ' ')
+  const none = 'No question, just a message'
+  const isOpen = openMenu === key
+  const pick = (id) => {
+    targets.set(key, id)
+    store()
+    closeMenu()
+  }
+  const option = (id, text) => h('div', { role: 'option', tabIndex: -1, 'aria-selected': String(id === (target?.id ?? '')), 'data-key': `option:${id}`, onclick: () => pick(id) }, h('span', {}, text))
+  return h('div', { className: 'target' },
+    h('button', {
+      className: 'target-button', 'data-key': `target:${key}`, 'aria-haspopup': 'listbox', 'aria-expanded': String(isOpen),
+      onclick: () => (isOpen ? closeMenu() : showMenu(key)),
+      onkeydown: (event) => {
+        if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return
+        event.preventDefault()
+        showMenu(key)
+      }
+    }, h('span', { className: 'muted' }, 'Answering'), h('span', { className: 'target-value' }, target ? plain(target.text) : none)),
+    isOpen && h('div', { className: 'menu', role: 'listbox', 'aria-label': 'Question to answer', 'data-log': `menu:${key}`, onkeydown: moveInMenu },
+      choices.map((question) => option(question.id, plain(question.text))),
+      option('', none)))
+}
+
+function showMenu(key) {
+  openMenu = key
+  render()
+  const menu = document.querySelector('.menu')
+  menu.classList.add('appear')
+  menu.querySelector('[aria-selected="true"]').focus()
+}
+
+function closeMenu({ refocus = true } = {}) {
+  const key = openMenu
+  openMenu = null
+  render()
+  if (refocus) document.querySelector(`[data-key="${CSS.escape(`target:${key}`)}"]`)?.focus()
+}
+
+function moveInMenu(event) {
+  const options = [...event.currentTarget.children]
+  const at = options.indexOf(document.activeElement)
+  const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: options.length - 1 }[event.key]
+  if (to !== undefined) options[Math.max(0, Math.min(to, options.length - 1))].focus()
+  else if (event.key === 'Enter' || event.key === ' ') options[at]?.click()
+  else if (event.key === 'Escape' || event.key === 'Tab') closeMenu()
+  else return
+  event.preventDefault()
+}
+
+// Fixed to the window, because the box it belongs to scrolls and would cut it off.
+function placeMenu() {
+  const menu = document.querySelector('.menu')
+  if (!menu) return
+  const button = menu.parentElement.querySelector('.target-button').getBoundingClientRect()
+  Object.assign(menu.style, { left: `${button.left}px`, width: `${button.width}px`, bottom: `${innerHeight - button.top + 6}px`, maxHeight: `${Math.min(button.top - 18, 420)}px` })
 }
 
 function composer(session, question, key, picker = null) {
@@ -332,7 +414,7 @@ function questionView(question, { jump = true } = {}) {
     render()
     document.querySelector(`textarea[data-key="${CSS.escape(key)}"]`)?.focus()
   }
-  const parts = question.parts.length > 1 ? question.parts : [question]
+  const parts = question.parts.length ? question.parts : [question]
   // One click answers a question on its own. It never sends over words already typed, or half of a
   // question that has several parts.
   const answer = (label) => {
@@ -345,24 +427,37 @@ function questionView(question, { jump = true } = {}) {
     render()
   }
 
-  // Claude holds this question open in the app and takes the answer only there.
-  const openPicker = (label = null) => {
-    notify(label ? `Opening the question in Claude. Pick "${label}" there.` : 'Opening the question in Claude.')
-    location.assign(session.link)
+  // Claude holds this question open in the app, and the hub picks the answer there. One click is
+  // enough when there is one thing to pick; otherwise the whole answer goes at once.
+  const canPick = inPicker && Boolean(session.link)
+  const picked = picks.get(key) ?? parts.map(() => [])
+  const oneClick = parts.length === 1 && !parts[0].multiSelect
+  const left = picked.filter((labels) => !labels.length).length
+  const pick = (i, label) => {
+    if (typing) return
+    const { multiSelect } = parts[i]
+    const others = picked[i].filter((other) => other !== label)
+    picks.set(key, picked.with(i, !multiSelect ? [label] : others.length < picked[i].length ? others : [...others, label]))
+    errors.delete(key)
+    store()
+    if (oneClick) sendPicks(session, question)
+    else render()
   }
 
   return h('article', { className: 'question' },
-    parts.map((part) => [
-      h('div', { className: 'ask' }, markdown(part.text)),
+    parts.map((part, i) => [
+      h('div', { className: 'ask' }, markdown(part.text), !solved && canPick && part.multiSelect && h('p', { className: 'small muted' }, 'Pick one or more')),
       !solved && part.options?.length > 0 && h('div', { className: 'row' }, part.options.map((option) =>
-        h(inPicker && !session.link ? 'span' : 'button', { className: 'option', onclick: inPicker ? session.link && (() => openPicker(option.label)) : () => answer(parts.length > 1 ? `${part.text} ${option.label}` : option.label) }, option.label, option.description && h('small', {}, option.description))))
+        h(inPicker && !canPick ? 'span' : 'button', { className: 'option', 'data-key': `option:${key}:${i}:${option.label}`, disabled: canPick && Boolean(typing), 'aria-pressed': canPick ? String(picked[i].includes(option.label)) : null, onclick: inPicker ? canPick && (() => pick(i, option.label)) : () => answer(parts.length > 1 ? `${part.text} ${option.label}` : option.label) }, option.label, option.description && h('small', {}, option.description))))
     ]),
     solved && question.answer && h('p', { className: 'answer' }, question.answer),
     h('p', { className: 'small muted', title: exact(question.at) }, solved ? `${SOLVED_LABELS[question.solvedBy] ?? 'Solved'} ${ago(question.solvedAt)} · ${facts}` : facts),
-    (replying.has(key) || (isSending(session) && session.job.composer === key)) && !solved && composer(session, question, key),
+    inPicker && errors.has(key) && h('p', { className: 'error small', role: 'alert' }, errors.get(key)),
+    !inPicker && (replying.has(key) || (isSending(session) && session.job.composer === key)) && !solved && composer(session, question, key),
     h('div', { className: 'row' },
-      !solved && inPicker && session.link && h('button', { className: 'button primary', onclick: () => openPicker() }, 'Answer in Claude'),
-      !solved && inPicker && h('span', { className: 'small muted' }, `Claude is showing this question ${session.link ? 'in the app' : 'in a terminal'} and takes the answer there.`),
+      !solved && canPick && (!oneClick || typing === key) && h('button', { className: 'button primary', 'data-key': `picks:${key}`, disabled: left > 0 || Boolean(typing), onclick: () => sendPicks(session, question) }, typing === key ? 'Answering in Claude…' : parts.length > 1 ? 'Send answers' : 'Send answer'),
+      !solved && canPick && h('a', { className: 'small', href: session.link }, 'Answer in Claude'),
+      !solved && inPicker && h('span', { className: 'small muted' }, !canPick ? 'Claude is showing this question in a terminal and takes the answer there.' : left && !oneClick ? `${plural(left, 'question')} left to pick.` : 'The hub switches to Claude, picks this and comes back.'),
       !solved && !inPicker && !replying.has(key) && h('button', { className: 'button', onclick: () => choose('') }, 'Reply'),
       h('button', { className: 'button', onclick: () => mark([question], solved ? 'pending' : 'solved') }, solved ? 'Move back to pending' : 'Mark solved'),
       jump && h('a', { className: 'small', onclick: () => setTimeout(showLinkedMessage), href: `#/s/${encodeURIComponent(session.id)}/${encodeURIComponent(question.latestId.slice(session.id.length + 1))}` }, 'See it in the chat')))
@@ -421,7 +516,9 @@ function renderSession(id) {
   const target = chatTarget(session, pending)
   const parent = sessionOf(session.parentId)
   const current = chat?.id === id ? chat : null
-  return h('div', { className: 'chat' },
+  const waiting = `${plural(pending.length, 'question')} waiting for you`
+  const beside = wide.matches && pending.length > 0
+  return h('div', { className: `chat ${beside ? 'with-questions' : ''}` },
     h('header', {},
       h('h1', {}, session.title),
       partOf(parent),
@@ -434,11 +531,14 @@ function renderSession(id) {
       current?.error && h('p', { className: 'error' }, current.error),
       current?.hidden > 0 && h('p', { className: 'aside' }, `${plural(current.hidden, 'earlier entry').replace('entrys', 'entries')} not shown. Open the session in Claude to read them.`),
       current?.messages.map((message) => messageView(message, questions))),
-    h('div', { className: 'dock' },
-      pending.length > 0 && h('div', { className: 'waiting' },
-        h('details', { 'data-dock': id }, h('summary', { className: 'state-waiting' }, `${plural(pending.length, 'question')} waiting for you`), pending.map((question) => questionView(question))),
+    h('div', { className: 'dock', 'data-log': `dock:${id}` },
+      pending.length > 0 && !beside && h('div', { className: 'waiting' },
+        h('details', { 'data-dock': id }, h('summary', { className: 'state-waiting' }, waiting), pending.map((question) => questionView(question))),
         markAllButton(pending)),
-      composer(session, target, chatKey(session), targetPicker(session, pending, target))))
+      composer(session, target, chatKey(session), targetPicker(session, pending, target))),
+    beside && h('aside', { className: 'questions', 'aria-label': 'Questions waiting for you', 'data-log': `questions:${id}` },
+      h('header', {}, h('h2', { className: 'state-waiting' }, `${pending.length} waiting for you`), markAllButton(pending)),
+      pending.map((question) => questionView(question))))
 }
 
 // Main sessions with their sub sessions, the family with the latest activity first. A search keeps
@@ -463,23 +563,55 @@ function familiesOf(matches, searching) {
   return roots.sort(byLatest)
 }
 
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+
+// What is folded stays on the page until it has slid shut.
+async function toggleFold(id) {
+  const opening = collapsed.delete(id)
+  if (!opening) collapsed.add(id)
+  store()
+  if (opening) render()
+  const slid = slide(id, opening)
+  if (opening) return
+  await slid
+  render()
+}
+
+function slide(id, opening) {
+  const list = sidebar.querySelector(`[data-fold="${CSS.escape(id)}"]`)
+  const chevron = sidebar.querySelector(`[data-key="${CSS.escape(`fold:${id}`)}"] .chevron`)
+  if (!list || calm.matches) return
+  const timing = { duration: 240, easing: 'cubic-bezier(.3, .8, .3, 1)', fill: opening ? 'none' : 'forwards' }
+  const frames = (shut, open) => (opening ? [shut, open] : [open, shut])
+  chevron.animate(frames({ transform: 'rotate(0)' }, { transform: 'rotate(90deg)' }), timing)
+  return list.animate(frames({ height: 0, opacity: 0, overflow: 'hidden' }, { height: `${list.offsetHeight}px`, opacity: 1, overflow: 'hidden' }), timing).finished.catch(() => {})
+}
+
+function countBadge(count) {
+  return count ? h('span', { className: 'count', 'aria-label': `${count} pending` }, String(count)) : h('span')
+}
+
+function projectView(project, trees, currentId, searching) {
+  const id = `project:${project}`
+  const folded = collapsed.has(id) && !searching
+  return h('section', {},
+    h('h2', {}, h('button', { className: 'project', 'aria-expanded': String(!folded), 'data-key': `fold:${id}`, disabled: searching, onclick: () => toggleFold(id) },
+      h('span', { className: 'name' }, project), h('span', { className: 'chevron' }), folded && countBadge(trees.reduce((sum, tree) => sum + tree.pending, 0)))),
+    !folded && h('ul', { 'data-fold': id }, trees.map((tree) => familyView(tree, currentId, searching))))
+}
+
 function familyView({ session, children, pending }, currentId, searching) {
   const folded = children.length > 0 && collapsed.has(session.id) && !searching
   // A folded main session counts for the sub sessions it hides.
   const count = folded ? pending : session.pending
-  const fold = () => {
-    if (!collapsed.delete(session.id)) collapsed.add(session.id)
-    store()
-    render()
-  }
   return h('li', {},
     h('div', { className: 'session-row' },
-      children.length > 0 && h('button', { className: 'fold', 'aria-expanded': String(!folded), 'aria-label': `${plural(children.length, 'sub session')} of ${session.title}`, 'data-key': `fold:${session.id}`, disabled: searching, onclick: fold }, folded ? '▸' : '▾'),
+      children.length > 0 && h('button', { className: 'fold', 'aria-expanded': String(!folded), 'aria-label': `${plural(children.length, 'sub session')} of ${session.title}`, 'data-key': `fold:${session.id}`, disabled: searching, onclick: () => toggleFold(session.id) }, h('span', { className: 'chevron' })),
       h('button', { className: 'session', title: session.title, 'aria-current': session.id === currentId ? 'page' : null, onclick: () => (location.hash = `#/s/${encodeURIComponent(session.id)}`) },
         h('span', { className: 'name' }, session.title),
-        count ? h('span', { className: 'count', 'aria-label': `${count} pending` }, String(count)) : h('span'),
+        countBadge(count),
         h('span', { className: 'when small muted' }, ago(session.lastActivityAt), session.archived && ' · Archived', (session.state !== 'closed' || isSending(session)) && [' · ', sessionState(session)], folded && ` · ${plural(children.length, 'sub session')}`))),
-    children.length > 0 && !folded && h('ul', {}, children.map((child) => familyView(child, currentId, searching))))
+    children.length > 0 && !folded && h('ul', { 'data-fold': session.id }, children.map((child) => familyView(child, currentId, searching))))
 }
 
 function renderSidebar() {
@@ -496,10 +628,7 @@ function renderSidebar() {
       h('label', { className: 'check small' }, h('input', { type: 'checkbox', checked: showArchived, onchange: (event) => { showArchived = event.target.checked; render() } }), 'Show archived')),
     h('nav', { className: 'session-list', 'data-log': 'sidebar' },
       loaded && !families.length && h('p', { className: 'empty' }, 'No session matches.'),
-      [...Map.groupBy(families, ({ session }) => session.project)].map(([project, trees]) => [
-        h('h2', {}, project),
-        h('ul', {}, trees.map((tree) => familyView(tree, id, words.length > 0)))
-      ]))
+      [...Map.groupBy(families, ({ session }) => session.project)].map(([project, trees]) => projectView(project, trees, id, words.length > 0)))
   ]
 }
 
@@ -521,8 +650,10 @@ function render() {
   main.scrollTop = mainTop
   for (const node of document.querySelectorAll('[data-log]')) {
     const before = scrolls.get(node.dataset.log)
-    node.scrollTop = node.dataset.log === 'sidebar' ? (before?.top ?? 0) : !before || before.end ? node.scrollHeight : before.top
+    // Only the chat keeps to its end as it grows.
+    node.scrollTop = !node.classList.contains('log') ? (before?.top ?? 0) : !before || before.end ? node.scrollHeight : before.top
   }
+  placeMenu()
   if (focus) {
     const node = document.querySelector(`[data-key="${CSS.escape(focus.key)}"]`)
     node?.focus({ preventScroll: true })
@@ -539,7 +670,14 @@ function showLinkedMessage() {
   node.scrollIntoView({ block: 'center' })
 }
 
+document.addEventListener('pointerdown', (event) => {
+  if (openMenu && !event.target.closest('.target')) closeMenu({ refocus: false })
+})
+window.addEventListener('resize', placeMenu)
+document.addEventListener('scroll', placeMenu, true)
+wide.addEventListener('change', render)
 window.addEventListener('hashchange', async () => {
+  openMenu = null
   main.scrollTop = 0
   render()
   await refresh()

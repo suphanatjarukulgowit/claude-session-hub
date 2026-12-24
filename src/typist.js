@@ -1,5 +1,5 @@
 // Sends a message to a session the Claude app has open, through a small helper app that pastes it
-// there and presses Return. The helper is an app of its own so that the macOS permission to press
+// there and presses Return, or picks the answers to a question Claude holds open there. The helper is an app of its own so that the macOS permission to press
 // keys goes to it alone, and not to the terminal or app the hub was started from.
 import { execFile } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -20,18 +20,21 @@ const NEEDS_PERMISSION = 'macOS has to allow this once: System Settings, Privacy
 
 export function createTypist({ launch = launchApp } = {}) {
   let busy = false
+  async function run({ link, sessionId, cliSessionId }, task) {
+    if (busy) throw new SendError('The hub is still sending your last message in the Claude app.')
+    busy = true
+    try {
+      const result = await launch({ link, sessionId, cliSessionId, desktopDir: DESKTOP_DIR, liveDir: path.join(CLAUDE_DIR, 'sessions'), ...task })
+      if (!result.ok) throw new SendError(result.code === 'permission' ? NEEDS_PERMISSION : result.error)
+    } finally {
+      busy = false
+    }
+  }
   return {
     // Resolves once the message has left the message box.
-    async type({ text, link, sessionId, cliSessionId }) {
-      if (busy) throw new SendError('The hub is still sending your last message in the Claude app.')
-      busy = true
-      try {
-        const result = await launch({ text, link, sessionId, cliSessionId, desktopDir: DESKTOP_DIR, liveDir: path.join(CLAUDE_DIR, 'sessions'), box: MESSAGE_BOX })
-        if (!result.ok) throw new SendError(result.code === 'permission' ? NEEDS_PERMISSION : result.error)
-      } finally {
-        busy = false
-      }
-    }
+    type: ({ text, ...session }) => run(session, { text, box: MESSAGE_BOX }),
+    // Resolves once Claude has stopped waiting. Each question carries the labels chosen for it.
+    pick: ({ questions, ...session }) => run(session, { questions })
   }
 }
 

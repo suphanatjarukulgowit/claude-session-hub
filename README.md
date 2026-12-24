@@ -20,7 +20,13 @@ To send replies straight from the page, sign the `claude` command in once with `
 ## Main and sub sessions
 
 Sessions are nested as in the app's sidebar: one that another session started sits under it, unless you
-moved it to the top level. A folded main session shows the pending count of everything under it.
+moved it to the top level. Projects and main sessions fold, and stay folded after you close the app. A
+folded one shows the pending count of everything under it.
+
+## Beside the chat
+
+A session's pending questions sit to the right of its chat, each with its own answer buttons, and the chat box
+stays below the chat. In a window narrower than 1160 px they fold up above the chat box instead.
 
 ## What counts as a question
 
@@ -56,7 +62,8 @@ text, when one of them answers it. With text already typed, a button adds its an
 |---|---|
 | Closed, `claude` signed in | The hub resumes it with `claude -p --resume`, in its own folder and permission mode |
 | Open in the app, or `claude` signed out | A small helper app shows the session, pastes the question with your answer, presses Return and comes back |
-| Showing a prompt in the app | Nothing is sent. A click on an option opens the question in the app, where you pick it |
+| Showing a question in the app | The helper shows the session, presses the options you picked and comes back. With several questions, pick them all, then **Send answers** |
+| Showing a permission prompt | Nothing is sent. You answer it in the app |
 
 The Claude app has no way for another program to send a message, so the helper, `Claude Hub Typist`, presses
 the keys. macOS asks once: System Settings, Privacy & Security, Accessibility. It is an app of its own, so
