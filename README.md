@@ -3,6 +3,12 @@
 One local page for every Claude Code session on this Mac, with an inbox of the questions Claude is
 waiting on.
 
+## Demo
+
+https://github.com/user-attachments/assets/b11cd99e-cd12-4ef6-a459-fb4adf9df33e
+
+72 seconds, no sound. The sessions in it are made up.
+
 ## Start
 
 Open **Claude Session Hub** in Applications. It starts the server when none is running. Closing the window
