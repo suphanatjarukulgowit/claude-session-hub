@@ -334,7 +334,14 @@ func answer(_ questions: [Question], _ job: Job) throws {
       // One click is often enough; the last of several questions waits for Send.
       if wait(1.5, until: isDone) { continue }
     }
-    if let now = card(), now.page == page, let next = now.button(NEXT) { press(next) }
+    // Behind another app the card is slow to say that Next or Send can be pressed.
+    var next: AXUIElement?
+    guard wait(4, until: {
+      if isDone() { return true }
+      next = card().flatMap { $0.page == page ? $0.button(NEXT) : nil }
+      return next != nil
+    }) else { throw stuck }
+    if let next { press(next) }
     guard wait(isLast ? 8 : 4, until: isDone) else { throw stuck }
   }
 }
