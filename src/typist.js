@@ -18,17 +18,14 @@ const MESSAGE_BOX = 'Prompt'
 const TIMEOUT_MS = 40_000
 const NEEDS_PERMISSION = 'macOS has to allow this once: System Settings, Privacy & Security, Accessibility, then turn on "Claude Hub Typist" and send again.'
 
+// What the helper reports when another session or app came to the front. Nothing was sent then, and
+// picking the same answers again changes nothing.
+const INTERRUPTED = new Set(['session', 'box', 'card', 'stuck'])
+
 export function createTypist({ launch = launchApp } = {}) {
-  let busy = false
   async function run({ link, sessionId, cliSessionId }, task) {
-    if (busy) throw new SendError('The hub is still sending your last message in the Claude app.')
-    busy = true
-    try {
-      const result = await launch({ link, sessionId, cliSessionId, desktopDir: DESKTOP_DIR, liveDir: path.join(CLAUDE_DIR, 'sessions'), ...task })
-      if (!result.ok) throw new SendError(result.code === 'permission' ? NEEDS_PERMISSION : result.error)
-    } finally {
-      busy = false
-    }
+    const result = await launch({ link, sessionId, cliSessionId, desktopDir: DESKTOP_DIR, liveDir: path.join(CLAUDE_DIR, 'sessions'), ...task })
+    if (!result.ok) throw new SendError(result.code === 'permission' ? NEEDS_PERMISSION : result.error, { interrupted: INTERRUPTED.has(result.code) })
   }
   return {
     // Resolves once the message has left the message box.

@@ -3,7 +3,9 @@ import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { idleMs } from './src/idle.js'
 import { createJournal } from './src/journal.js'
+import { createOutbox } from './src/outbox.js'
 import { answersFit, replyQuote, resolveQuestions, yesOrNo } from './src/questions.js'
 import { createSender, SendError } from './src/send.js'
 import { createSessionStore, liveProcesses } from './src/sessions.js'
@@ -16,13 +18,16 @@ const TOKEN = randomBytes(24).toString('hex')
 const POLL_MS = 3000
 const SIGN_IN_POLL_MS = 60_000
 const MESSAGE_LIMIT = 200
+// How long you have to be still before the Claude app may come to the front.
+const QUIET_MS = 1500
 const ASSETS = { '/app.js': 'text/javascript', '/style.css': 'text/css' }
 
 const store = createSessionStore()
 const journal = await createJournal(process.env.HUB_DATA ?? path.join(ROOT, 'data'))
 const listeners = new Set()
-const sender = createSender({ journal, isLive: async (id) => (await liveProcesses()).has(id), wasDelivered, onChange: () => publish() })
+const sender = createSender({ journal, isLive: async (id) => (await liveProcesses()).has(id), wasDelivered })
 const typist = createTypist()
+const outbox = createOutbox({ journal, routeOf, isQuiet: async () => (await idleMs()) > QUIET_MS, onChange: () => publish() })
 let version = ''
 let signedIn = false
 // Changes with the files of the page, so that a page left open can load itself again.
@@ -51,13 +56,15 @@ function snapshot() {
   for (const session of store.all()) {
     const own = questionsOf(session)
     const { id } = session.summary
-    sessions.push({ ...session.summary, pending: own.filter((question) => question.status === 'pending').length, job: sender.jobOf(id) })
+    sessions.push({ ...session.summary, pending: own.filter((question) => question.status === 'pending').length, jobs: outbox.ofSession(id).map(shownJob) })
     questions.push(...own.map((question) => ({ ...question, sessionId: id, quote: replyQuote(question.text), options: question.options.length || question.parts.length ? question.options : yesOrNo(question.text) })))
   }
   sessions.sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''))
   questions.sort((a, b) => b.at.localeCompare(a.at))
   return { sessions, questions, signedIn, pageVersion }
 }
+
+const shownJob = ({ id, kind, composer, questionId, draft, answers, state, via, attempts, error, delivered }) => ({ id, kind, composer, questionId, draft, answers, state, via, attempts, error, delivered })
 
 function publish() {
   const next = JSON.stringify(snapshot())
@@ -99,6 +106,8 @@ async function handle(request, response) {
     if (pathname === '/api/questions/status') return markQuestions(response, await body(request))
     if (parts[1] === 'sessions' && parts[3] === 'send') return sendMessage(response, parts[2], await body(request))
     if (parts[1] === 'sessions' && parts[3] === 'answer') return answerPrompt(response, parts[2], await body(request))
+    if (parts[1] === 'jobs' && parts[3] === 'remove') return changed(response, await outbox.remove(parts[2]))
+    if (parts[1] === 'jobs' && parts[3] === 'retry') return changed(response, await outbox.retry(parts[2]))
     if (parts[1] === 'sessions' && parts[3] === 'stop') return reply(response, 200, { stopped: sender.stop(parts[2]) })
   }
   reply(response, 404, { error: 'Not found' })
@@ -129,48 +138,56 @@ async function sendMessage(response, id, { text, questionId, composer }) {
   if (typeof text !== 'string' || !text.trim()) return reply(response, 422, { error: 'Write a message first.' })
   const question = questionId && questionsOf(session).find((other) => other.id === questionId)
   if (questionId && !question) return reply(response, 409, { error: 'This question is gone. Reload the page.' })
-  const message = (question ? replyQuote(question.text) : '') + text.trim()
-  const { state, link } = session.summary
-  try {
-    if (link && !(state === 'closed' && signedIn) && sender.jobOf(id)?.state !== 'running') {
-      await typist.type({ text: message, link, sessionId: id, cliSessionId: session.cliSessionId })
-      if (question) await journal.addMarks({ id: question.id, status: 'solved', at: new Date().toISOString(), answer: text.trim() })
-      publish()
-      return reply(response, 200, { delivered: true })
-    }
-    await sender.send({
-      sessionId: id,
-      cliSessionId: session.cliSessionId,
-      cwd: session.cwd,
-      permissionMode: session.permissionMode,
-      composer: String(composer),
-      draft: text,
-      text: message
-    })
-    reply(response, 202, { ok: true })
-  } catch (error) {
-    if (!(error instanceof SendError)) throw error
-    reply(response, 409, { error: error.message })
-  }
+  if (questionId && isAnswering(id, questionId)) return reply(response, 409, { error: 'Your answer to this question is already on its way.' })
+  await outbox.add({ kind: 'message', sessionId: id, cliSessionId: session.cliSessionId, composer: String(composer), questionId, draft: text.trim(), text: (question ? replyQuote(question.text) : '') + text.trim() })
+  reply(response, 202, { ok: true })
 }
 
 // Claude takes the answer to a question it holds open only in its own card, all parts at once.
 async function answerPrompt(response, id, { questionId, answers }) {
   await refresh()
   const session = store.get(id)
-  const question = session && questionsOf(session).find((other) => other.id === questionId)
-  const { state, link } = session?.summary ?? {}
-  if (question?.kind !== 'picker' || question.status !== 'pending' || state !== 'waiting' || !link) return reply(response, 409, { error: 'Claude is no longer waiting for this answer.' })
+  const question = session && heldOpen(session, questionId)
+  if (!question) return reply(response, 409, { error: 'Claude is no longer waiting for this answer.' })
   if (!answersFit(question.parts, answers)) return reply(response, 422, { error: 'Pick an answer to every question first.' })
-  try {
-    await typist.pick({ questions: question.parts.map((part, i) => ({ ...part, chosen: answers[i] })), link, sessionId: id, cliSessionId: session.cliSessionId })
-  } catch (error) {
-    if (!(error instanceof SendError)) throw error
-    return reply(response, 409, { error: error.message })
+  if (isAnswering(id, questionId)) return reply(response, 409, { error: 'Your answer to this question is already on its way.' })
+  await outbox.add({ kind: 'pick', sessionId: id, cliSessionId: session.cliSessionId, composer: questionId, questionId, draft: answers.flat().join(' · '), answers })
+  reply(response, 202, { ok: true })
+}
+
+const isAnswering = (id, questionId) => outbox.ofSession(id).some((job) => job.questionId === questionId && ['waiting', 'running'].includes(job.state))
+
+function heldOpen(session, questionId) {
+  const question = questionsOf(session).find((other) => other.id === questionId)
+  const { state, link } = session.summary
+  return question?.kind === 'picker' && question.status === 'pending' && state === 'waiting' && link ? question : null
+}
+
+// Decided when its turn comes, because the session may have been opened or closed since you sent it.
+async function routeOf(job) {
+  await refresh()
+  const session = store.get(job.sessionId)
+  if (!session) throw new SendError('This session is no longer on this computer.')
+  const { cliSessionId, cwd, permissionMode, summary: { state, link } } = session
+  const target = { link, sessionId: job.sessionId, cliSessionId }
+  if (job.kind === 'pick') {
+    return { via: 'app', run: () => {
+      const question = heldOpen(session, job.questionId)
+      if (!question) throw new SendError('Claude is no longer waiting for this answer.')
+      return typist.pick({ ...target, questions: question.parts.map((part, i) => ({ ...part, chosen: job.answers[i] })) }).then(() => markAnswered(job))
+    } }
   }
-  await journal.addMarks({ id: question.id, status: 'solved', at: new Date().toISOString(), answer: answers.flat().join(' · ') })
-  publish()
-  reply(response, 200, { delivered: true })
+  if (link && !(state === 'closed' && signedIn)) return { via: 'app', run: () => typist.type({ ...target, text: job.text }).then(() => markAnswered(job)) }
+  return { via: 'resume', run: () => sender.send(Object.assign(job, { cliSessionId }), { cwd, permissionMode }) }
+}
+
+async function markAnswered({ questionId, draft }) {
+  if (questionId) await journal.addMarks({ id: questionId, status: 'solved', at: new Date().toISOString(), answer: draft })
+}
+
+function changed(response, isChanged) {
+  if (isChanged) reply(response, 200, { ok: true })
+  else reply(response, 409, { error: 'This reply is already on its way.' })
 }
 
 function subscribe(request, response) {
@@ -211,7 +228,7 @@ function reply(response, status, value) {
 }
 
 await refresh()
-await sender.recover()
+await outbox.recover({ follow: sender.follow, wasDelivered })
 
 const server = createServer((request, response) => {
   handle(request, response).catch((error) => {

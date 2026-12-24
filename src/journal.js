@@ -15,11 +15,10 @@ export async function createJournal(folder) {
       if (actions.items.some((other) => other.id === action.id)) return
       return actions.add(action)
     },
-    // One reply per session is enough to show; an older one is over.
-    putJob(job) {
-      const index = jobs.items.findIndex((other) => other.sessionId === job.sessionId)
-      if (index >= 0) jobs.items.splice(index, 1)
-      return jobs.add(job)
+    addJob: (job) => jobs.add(job),
+    dropJobs(isDropped) {
+      jobs.items.splice(0, Infinity, ...jobs.items.filter((job) => !isDropped(job)))
+      return jobs.save()
     },
     saveJobs: () => jobs.save()
   }

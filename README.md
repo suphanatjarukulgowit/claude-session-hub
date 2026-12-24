@@ -85,8 +85,18 @@ An open session is never resumed: two processes writing one transcript would spl
 Nobody can answer a permission prompt during a resumed run, so anything that would ask is denied, and
 a session set to skip permission prompts runs in `manual` mode here.
 
-A reply that fails keeps its text and says why. Closing the hub while Claude works does not stop Claude;
-the next start picks the reply up again.
+You never have to wait before you answer the next question. Replies queue up, and **Take back** returns one to
+its box until it is on its way:
+
+- Replies to one session go out in order. To a closed session, the next one goes once Claude is done with the last.
+- Different closed sessions run side by side. The Claude app is handed one reply at a time.
+- The hub switches to the Claude app only after you have not touched the keyboard or mouse for 1.5 seconds, in any
+  app. That app takes a reply only in the session it has on screen, so when you switch to another session in
+  those few seconds, nothing is lost: the hub tries again at your next pause, up to four times in all.
+- A reply that fails keeps its text, says why, and does not hold up the others: **Try again**, **Edit** or **Discard**.
+
+Closing the hub while Claude works does not stop Claude; the next start picks the reply up again. Replies that
+were still waiting are not sent by themselves after a restart. They are kept, with **Try again**.
 
 ## Privacy
 

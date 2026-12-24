@@ -80,7 +80,7 @@ h1, h2, h3, p { margin: 0; }
 .option small { display: block; color: var(--muted); }
 .option[aria-pressed="true"] { border-color: var(--action); box-shadow: inset 0 0 0 1px var(--action); }
 .button.primary { background: var(--action); border-color: var(--action); color: var(--on-action); font-weight: 600; }
-.composer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.composer, .outgoing { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .composer textarea { width: 100%; min-height: 72px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); resize: vertical; }
 .error { color: var(--error); overflow-wrap: anywhere; }
 .empty { padding: 48px 20px; text-align: center; color: var(--muted); }

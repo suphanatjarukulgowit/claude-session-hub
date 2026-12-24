@@ -9,11 +9,12 @@ let loaded = false
 // What the user typed survives a reload of the page.
 const drafts = new Map(stored('drafts'))
 const replying = new Set(stored('replying'))
-const settledJobs = new Set(stored('settledJobs'))
 // Folded sections, folders and main sessions, kept when the app is closed.
 const collapsed = new Set(stored('collapsed', localStorage))
-// The box whose message is being put in the Claude app, one at a time.
-let typing = null
+// The boxes whose reply the hub is taking over right now, which lasts a moment.
+const handing = new Set()
+// Replies that were still on their way when the page last looked.
+let onTheirWay = new Map()
 // The question each chat box answers, fixed once the user starts typing: '' for none.
 const targets = new Map(stored('targets'))
 // What is picked so far of a question Claude holds open, a list of labels for each of its parts.
@@ -34,7 +35,7 @@ function stored(name, storage = sessionStorage) {
 }
 
 function store() {
-  for (const [name, value] of Object.entries({ drafts, replying, settledJobs, targets, picks })) sessionStorage.setItem(name, JSON.stringify([...value]))
+  for (const [name, value] of Object.entries({ drafts, replying, targets, picks })) sessionStorage.setItem(name, JSON.stringify([...value]))
   localStorage.setItem('collapsed', JSON.stringify([...collapsed]))
 }
 
@@ -154,11 +155,11 @@ async function refresh() {
   try {
     const next = await request('/api/state')
     // The hub was updated while this page was open. What was typed or picked is kept.
-    if (state.pageVersion && next.pageVersion !== state.pageVersion && !typing) return location.reload()
+    if (state.pageVersion && next.pageVersion !== state.pageVersion && !handing.size) return location.reload()
     state = next
     if (view === 'session') chat = { id, ...(await request(`/api/sessions/${encodeURIComponent(id)}`)) }
     loaded = true
-    state.sessions.forEach(settle)
+    announce()
   } catch (error) {
     if (view === 'session') chat = { id, messages: [], hidden: 0, error: error.message }
     else notify(`Could not load sessions: ${error.message}`)
@@ -168,32 +169,32 @@ async function refresh() {
 
 const chatKey = (session) => `chat:${session.id}`
 
-// A draft goes only once its message is in the conversation. One that is not comes back.
-function settle(session) {
-  const { job } = session
-  if (!job || job.state === 'running' || settledJobs.has(job.startedAt)) return
-  const key = job.composer
-  if (job.delivered) {
-    if (drafts.get(key) === job.draft) drafts.delete(key)
-    targets.delete(key)
-    replying.delete(key)
-    notify(job.state === 'done' ? `Claude finished in "${session.title}".` : `Claude stopped early in "${session.title}": ${job.error}`)
-  } else {
-    if (!drafts.get(key)) drafts.set(key, job.draft)
-    if (key !== chatKey(session)) replying.add(key)
+const isOpen = (job) => job.state === 'waiting' || job.state === 'running'
+// Shown until it has arrived: one that did not stays, with its text, until you deal with it.
+const isShown = (job) => isOpen(job) || (job.state === 'failed' && !job.delivered)
+const answerTo = (question) => sessionOf(question.sessionId).jobs.findLast((job) => job.questionId === question.id && isShown(job))
+
+function announce() {
+  const next = new Map()
+  for (const session of state.sessions) {
+    for (const job of session.jobs) {
+      if (isOpen(job)) next.set(job.id, job)
+      else if (onTheirWay.has(job.id)) notify(outcome(job, session.title))
+    }
   }
-  settledJobs.add(job.startedAt)
-  store()
+  onTheirWay = next
 }
 
-function jobProblem(session, key) {
-  const { job } = session
-  if (job?.state !== 'failed' || job.delivered || job.composer !== key || session.lastActivityAt > job.endedAt) return null
-  return `Your message did not go through: ${job.error}`
+function outcome({ via, state, delivered, error }, title) {
+  if (!delivered) return `Your reply in "${title}" did not go through.`
+  if (via === 'app') return `Sent in "${title}".`
+  return state === 'done' ? `Claude finished in "${title}".` : `Claude stopped early in "${title}": ${error}`
 }
 
 const sessionOf = (id) => state.sessions.find((session) => session.id === id)
-const isSending = (session) => session.job?.state === 'running'
+const isSending = (session) => session.jobs.some(isOpen)
+// The hub is writing this conversation now, so nothing here offers to open it elsewhere.
+const isResuming = (session) => session.jobs.some((job) => job.state === 'running' && job.via === 'resume')
 const listed = (question) => showArchived || !sessionOf(question.sessionId)?.archived
 
 // ---------- Actions
@@ -209,49 +210,69 @@ async function mark(questions, status) {
   }
 }
 
-async function send(session, question, key) {
-  const text = drafts.get(key) ?? ''
-  if (!text.trim() || typing) return
-  if (!sendsHere(session)) typing = key
+// The hub keeps the reply from here on, so the box is free for the next one.
+async function hand(key, url, payload, clear) {
+  if (handing.has(key)) return
+  handing.add(key)
   errors.delete(key)
   render()
   try {
-    const { delivered } = await request(`/api/sessions/${encodeURIComponent(session.id)}/send`, { text, questionId: question?.id, composer: key })
-    if (delivered) {
-      drafts.delete(key)
-      replying.delete(key)
-      targets.delete(key)
-      store()
-      notify(`Sent in "${session.title}".`)
-    }
-  } catch (error) {
-    errors.set(key, error.message)
-  }
-  typing = null
-  await refresh()
-}
-
-async function sendPicks(session, question) {
-  const key = question.id
-  if (typing) return
-  typing = key
-  errors.delete(key)
-  render()
-  try {
-    await request(`/api/sessions/${encodeURIComponent(session.id)}/answer`, { questionId: key, answers: picks.get(key) })
-    picks.delete(key)
+    await request(url, payload)
+    clear()
     store()
-    notify(`Answered in "${session.title}".`)
   } catch (error) {
     errors.set(key, error.message)
   }
-  typing = null
+  handing.delete(key)
   await refresh()
 }
 
-const sendsHere = (session) => session.state === 'closed' && state.signedIn
-// Return would answer a prompt that is waiting in the app.
-const sendsInApp = (session) => Boolean(session.link) && !sendsHere(session) && session.state !== 'waiting'
+function send(session, question, key) {
+  const text = drafts.get(key) ?? ''
+  if (!text.trim()) return
+  return hand(key, `/api/sessions/${encodeURIComponent(session.id)}/send`, { text, questionId: question?.id, composer: key }, () => {
+    // Words typed while it was handed over belong to the next reply.
+    const rest = (drafts.get(key) ?? '').startsWith(text) ? drafts.get(key).slice(text.length) : drafts.get(key)
+    if (rest) drafts.set(key, rest)
+    else drafts.delete(key)
+    replying.delete(key)
+    targets.delete(key)
+  })
+}
+
+function sendPicks(session, question) {
+  return hand(question.id, `/api/sessions/${encodeURIComponent(session.id)}/answer`, { questionId: question.id, answers: picks.get(question.id) }, () => picks.delete(question.id))
+}
+
+async function changeJob(job, action) {
+  try {
+    await request(`/api/jobs/${encodeURIComponent(job.id)}/${action}`, {})
+    return true
+  } catch (error) {
+    notify(error.message)
+    return false
+  } finally {
+    await refresh()
+  }
+}
+
+async function takeBack(session, job) {
+  if (!(await changeJob(job, 'remove'))) return
+  const key = job.composer
+  if (job.kind === 'pick') picks.set(key, job.answers)
+  else {
+    drafts.set(key, [job.draft, drafts.get(key)].filter(Boolean).join('\n\n'))
+    if (key !== chatKey(session)) replying.add(key)
+    else if (job.questionId) targets.set(key, job.questionId)
+  }
+  store()
+  render()
+  document.querySelector(`textarea[data-key="${CSS.escape(key)}"]`)?.focus()
+}
+
+const sendsHere = (session) => (session.state === 'closed' && state.signedIn) || isResuming(session)
+// Return would answer a prompt that is waiting in the app, unless your answer to it goes first.
+const sendsInApp = (session) => Boolean(session.link) && !sendsHere(session) && (session.state !== 'waiting' || session.jobs.some((job) => job.kind === 'pick' && isOpen(job)))
 
 async function copyAndOpen(session, question, key) {
   const text = (drafts.get(key) ?? '').trim()
@@ -278,12 +299,13 @@ function chatTarget(session, pending) {
   if (chosen === '') return null
   const question = state.questions.find((other) => other.id === chosen)
   // One that was solved meanwhile stays only for the words already typed to it.
-  return (question?.status === 'pending' || drafts.get(chatKey(session)) ? question : null) ?? pending[0] ?? null
+  return ((question?.status === 'pending' && !answerTo(question)) || drafts.get(chatKey(session)) ? question : null) ?? pending.find((other) => !answerTo(other)) ?? null
 }
 
 function targetPicker(session, pending, target) {
   const key = chatKey(session)
-  const choices = target && !pending.includes(target) ? [target, ...pending] : pending
+  const open = pending.filter((question) => !answerTo(question))
+  const choices = target && !open.includes(target) ? [target, ...open] : open
   if (!choices.length) return null
   const plain = (text) => text.replace(/[*`]+/g, '').replace(/\s+/g, ' ')
   const none = 'No question, just a message'
@@ -344,9 +366,8 @@ function placeMenu() {
 }
 
 function composer(session, question, key, picker = null) {
-  // Resuming a session the app holds open would split its conversation, so that one goes by copy.
+  // Resuming a session the app holds open would split its conversation, so that one goes through the app.
   const canSend = sendsHere(session) || sendsInApp(session)
-  if (isSending(session) && session.job.composer === key) return sendingView(session)
   const area = h('textarea', {
     'data-key': key,
     'aria-label': question ? 'Your reply' : 'Message',
@@ -357,20 +378,19 @@ function composer(session, question, key, picker = null) {
       if (picker && !targets.has(key)) targets.set(key, question?.id ?? '')
       if (picker && !event.target.value) targets.delete(key)
       store()
-      if (sendButton) sendButton.disabled = !event.target.value.trim() || isSending(session) || Boolean(typing)
+      if (sendButton) sendButton.disabled = !event.target.value.trim() || handing.has(key)
     },
     onkeydown: (event) => {
-      if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || isSending(session)) return
+      if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return
       if (canSend) send(session, question, key)
       else if (session.link) copyAndOpen(session, question, key)
     }
   })
-  const sendButton = canSend && h('button', { className: 'button primary', disabled: !(drafts.get(key) ?? '').trim() || isSending(session) || Boolean(typing), onclick: () => send(session, question, key) }, typing === key ? 'Sending in Claude…' : 'Send')
-  const problem = errors.get(key) ?? jobProblem(session, key)
-  const why = isSending(session)
-    ? h('span', { className: 'small muted' }, 'Claude is still working on your other message.')
+  const sendButton = canSend && h('button', { className: 'button primary', disabled: !(drafts.get(key) ?? '').trim() || handing.has(key), onclick: () => send(session, question, key) }, 'Send')
+  const why = isResuming(session)
+    ? h('span', { className: 'small muted' }, 'Claude is working on your other message. This one goes next.')
     : canSend
-    ? sendsInApp(session) && h('span', { className: 'small muted' }, 'Open in the Claude app: the hub switches there, sends this and comes back.')
+    ? sendsInApp(session) && h('span', { className: 'small muted' }, 'Open in the Claude app: the hub switches there once you pause, sends this and comes back.')
     : !session.link && session.state !== 'closed'
       ? h('span', { className: 'small muted' }, 'This session is open in a terminal, so reply there.')
     : session.state === 'closed'
@@ -379,26 +399,34 @@ function composer(session, question, key, picker = null) {
   return h('div', { className: 'composer' },
     picker,
     area,
-    problem && h('p', { className: 'error small', role: 'alert' }, problem),
+    errors.has(key) && h('p', { className: 'error small', role: 'alert' }, errors.get(key)),
     h('div', { className: 'row' },
       sendButton,
-      session.link && !isSending(session) && h('button', { className: canSend ? 'button' : 'button primary', onclick: () => copyAndOpen(session, question, key) }, 'Copy and open in Claude'),
+      session.link && !isResuming(session) && h('button', { className: canSend ? 'button' : 'button primary', onclick: () => copyAndOpen(session, question, key) }, 'Copy and open in Claude'),
       why))
 }
 
-// The hub is writing this conversation now, so nothing here offers to open it elsewhere.
-function sendingView(session) {
-  return h('div', { className: 'composer' },
-    h('p', { className: 'answer' }, session.job.draft),
+function replyView(session, job) {
+  const button = (label, onclick) => h('button', { className: 'button', 'data-key': `${label}:${job.id}`, onclick }, label)
+  const stop = async () => {
+    await request(`/api/sessions/${encodeURIComponent(session.id)}/stop`, {}).catch((error) => notify(error.message))
+    refresh()
+  }
+  const status = (text) => h('span', { className: 'small state-sending' }, text)
+  return h('div', { className: 'outgoing' },
+    h('p', { className: 'answer' }, job.draft),
+    job.state === 'failed' && h('p', { className: 'error small', role: 'alert' }, `This did not go through: ${job.error}`),
     h('div', { className: 'row' },
-      h('span', { className: 'state-sending' }, 'Claude is working on your message…'),
-      h('button', { className: 'button', onclick: async () => { await request(`/api/sessions/${encodeURIComponent(session.id)}/stop`, {}).catch((error) => notify(error.message)); refresh() } }, 'Stop')))
+      job.state === 'waiting' && [status(job.attempts ? 'Claude moved to something else. Trying again once you pause' : session.jobs.find(isOpen) === job ? 'Goes out once you pause for a moment' : 'Goes out after your other reply here'), button('Take back', () => takeBack(session, job))],
+      job.state === 'running' && (job.via === 'resume' ? [status('Claude is working on this…'), button('Stop', stop)] : status('Sending in Claude…')),
+      job.state === 'failed' && [button('Try again', () => changeJob(job, 'retry')), button('Edit', () => takeBack(session, job)), button('Discard', () => changeJob(job, 'remove'))]))
 }
 
 function questionView(question, { jump = true } = {}) {
   const session = sessionOf(question.sessionId)
   const key = question.id
   const solved = question.status === 'solved'
+  const reply = !solved && answerTo(question)
   const inPicker = question.kind === 'picker' && session.state === 'waiting'
   const facts = [
     question.timesAsked > 1 ? `Asked ${question.timesAsked} times since ${exact(question.firstAskedAt)}` : `Asked ${ago(question.at)}`,
@@ -419,7 +447,7 @@ function questionView(question, { jump = true } = {}) {
   // question that has several parts.
   const answer = (label) => {
     const typed = (drafts.get(key) ?? '').trim()
-    if (parts.length > 1 || (typed && typed !== label) || isSending(session) || typing) return choose(label)
+    if (parts.length > 1 || (typed && typed !== label)) return choose(label)
     drafts.set(key, label)
     replying.add(key)
     store()
@@ -434,7 +462,6 @@ function questionView(question, { jump = true } = {}) {
   const oneClick = parts.length === 1 && !parts[0].multiSelect
   const left = picked.filter((labels) => !labels.length).length
   const pick = (i, label) => {
-    if (typing) return
     const { multiSelect } = parts[i]
     const others = picked[i].filter((other) => other !== label)
     picks.set(key, picked.with(i, !multiSelect ? [label] : others.length < picked[i].length ? others : [...others, label]))
@@ -446,19 +473,20 @@ function questionView(question, { jump = true } = {}) {
 
   return h('article', { className: 'question' },
     parts.map((part, i) => [
-      h('div', { className: 'ask' }, markdown(part.text), !solved && canPick && part.multiSelect && h('p', { className: 'small muted' }, 'Pick one or more')),
-      !solved && part.options?.length > 0 && h('div', { className: 'row' }, part.options.map((option) =>
-        h(inPicker && !canPick ? 'span' : 'button', { className: 'option', 'data-key': `option:${key}:${i}:${option.label}`, disabled: canPick && Boolean(typing), 'aria-pressed': canPick ? String(picked[i].includes(option.label)) : null, onclick: inPicker ? canPick && (() => pick(i, option.label)) : () => answer(parts.length > 1 ? `${part.text} ${option.label}` : option.label) }, option.label, option.description && h('small', {}, option.description))))
+      h('div', { className: 'ask' }, markdown(part.text), !solved && canPick && !reply && part.multiSelect && h('p', { className: 'small muted' }, 'Pick one or more')),
+      !solved && !reply && part.options?.length > 0 && h('div', { className: 'row' }, part.options.map((option) =>
+        h(inPicker && !canPick ? 'span' : 'button', { className: 'option', 'data-key': `option:${key}:${i}:${option.label}`, disabled: handing.has(key), 'aria-pressed': canPick ? String(picked[i].includes(option.label)) : null, onclick: inPicker ? canPick && (() => pick(i, option.label)) : () => answer(parts.length > 1 ? `${part.text} ${option.label}` : option.label) }, option.label, option.description && h('small', {}, option.description))))
     ]),
+    reply && replyView(session, reply),
     solved && question.answer && h('p', { className: 'answer' }, question.answer),
     h('p', { className: 'small muted', title: exact(question.at) }, solved ? `${SOLVED_LABELS[question.solvedBy] ?? 'Solved'} ${ago(question.solvedAt)} · ${facts}` : facts),
-    inPicker && errors.has(key) && h('p', { className: 'error small', role: 'alert' }, errors.get(key)),
-    !inPicker && (replying.has(key) || (isSending(session) && session.job.composer === key)) && !solved && composer(session, question, key),
+    inPicker && !reply && errors.has(key) && h('p', { className: 'error small', role: 'alert' }, errors.get(key)),
+    !inPicker && !reply && replying.has(key) && !solved && composer(session, question, key),
     h('div', { className: 'row' },
-      !solved && canPick && (!oneClick || typing === key) && h('button', { className: 'button primary', 'data-key': `picks:${key}`, disabled: left > 0 || Boolean(typing), onclick: () => sendPicks(session, question) }, typing === key ? 'Answering in Claude…' : parts.length > 1 ? 'Send answers' : 'Send answer'),
+      !solved && !reply && canPick && !oneClick && h('button', { className: 'button primary', 'data-key': `picks:${key}`, disabled: left > 0 || handing.has(key), onclick: () => sendPicks(session, question) }, parts.length > 1 ? 'Send answers' : 'Send answer'),
       !solved && canPick && h('a', { className: 'small', href: session.link }, 'Answer in Claude'),
-      !solved && inPicker && h('span', { className: 'small muted' }, !canPick ? 'Claude is showing this question in a terminal and takes the answer there.' : left && !oneClick ? `${plural(left, 'question')} left to pick.` : 'The hub switches to Claude, picks this and comes back.'),
-      !solved && !inPicker && !replying.has(key) && h('button', { className: 'button', onclick: () => choose('') }, 'Reply'),
+      !solved && !reply && inPicker && h('span', { className: 'small muted' }, !canPick ? 'Claude is showing this question in a terminal and takes the answer there.' : left && !oneClick ? `${plural(left, 'question')} left to pick.` : 'The hub switches to Claude, picks this once you pause, and comes back.'),
+      !solved && !reply && !inPicker && !replying.has(key) && h('button', { className: 'button', onclick: () => choose('') }, 'Reply'),
       h('button', { className: 'button', onclick: () => mark([question], solved ? 'pending' : 'solved') }, solved ? 'Move back to pending' : 'Mark solved'),
       jump && h('a', { className: 'small', onclick: () => setTimeout(showLinkedMessage), href: `#/s/${encodeURIComponent(session.id)}/${encodeURIComponent(question.latestId.slice(session.id.length + 1))}` }, 'See it in the chat')))
 }
@@ -525,7 +553,7 @@ function renderSession(id) {
       h('div', { className: 'row small muted' },
         session.project, sessionState(session),
         session.pullRequest && h('a', { href: session.pullRequest.url, target: '_blank', rel: 'noreferrer' }, `PR ${session.pullRequest.number}`),
-        session.link && !isSending(session) && h('a', { href: session.link }, 'Open in Claude'))),
+        session.link && !isResuming(session) && h('a', { href: session.link }, 'Open in Claude'))),
     h('div', { className: 'log', 'data-log': id },
       !current && h('p', { className: 'empty' }, 'Reading the chat…'),
       current?.error && h('p', { className: 'error' }, current.error),
@@ -535,6 +563,7 @@ function renderSession(id) {
       pending.length > 0 && !beside && h('div', { className: 'waiting' },
         h('details', { 'data-dock': id }, h('summary', { className: 'state-waiting' }, waiting), pending.map((question) => questionView(question))),
         markAllButton(pending)),
+      session.jobs.filter((job) => isShown(job) && !pending.some((question) => answerTo(question) === job)).map((job) => replyView(session, job)),
       composer(session, target, chatKey(session), targetPicker(session, pending, target))),
     beside && h('aside', { className: 'questions', 'aria-label': 'Questions waiting for you', 'data-log': `questions:${id}` },
       h('header', {}, h('h2', { className: 'state-waiting' }, `${pending.length} waiting for you`), markAllButton(pending)),
