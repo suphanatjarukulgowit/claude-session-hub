@@ -1,0 +1,13 @@
+{
+  "name": "claude-session-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "One local page for every Claude Code session, with an inbox of the questions Claude is waiting on.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "app": "app/install.sh",
+    "test": "node --test"
+  }
+}

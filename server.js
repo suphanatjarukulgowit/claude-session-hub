@@ -1,0 +1,204 @@
+import { randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createJournal } from './src/journal.js'
+import { replyQuote, resolveQuestions, yesOrNo } from './src/questions.js'
+import { createSender, SendError } from './src/send.js'
+import { createSessionStore, liveProcesses } from './src/sessions.js'
+import { createTypist } from './src/typist.js'
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url))
+const PORT = Number(process.env.PORT ?? 4123)
+const HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`])
+const TOKEN = randomBytes(24).toString('hex')
+const POLL_MS = 3000
+const SIGN_IN_POLL_MS = 60_000
+const MESSAGE_LIMIT = 200
+const ASSETS = { '/app.js': 'text/javascript', '/style.css': 'text/css' }
+
+const store = createSessionStore()
+const journal = await createJournal(process.env.HUB_DATA ?? path.join(ROOT, 'data'))
+const listeners = new Set()
+const sender = createSender({ journal, isLive: async (id) => (await liveProcesses()).has(id), wasDelivered, onChange: () => publish() })
+const typist = createTypist()
+let version = ''
+let signedIn = false
+
+async function refresh() {
+  await store.refresh()
+  // The app keeps only its newest note, and the next Auto-fix turn overwrites it.
+  for (const { action } of store.all()) if (action) await journal.addAction(action)
+}
+
+function questionsOf({ summary: { id }, transcript }) {
+  const ours = ({ id: noteId }) => noteId.startsWith(`${id}:`)
+  return resolveQuestions(transcript.events, { marks: journal.marks.filter(ours), actions: journal.actions.filter(ours) })
+}
+
+async function wasDelivered({ sessionId, text, startedAt }) {
+  await store.refresh()
+  return Boolean(store.get(sessionId)?.transcript.messages.some((message) => message.role === 'you' && message.at >= startedAt && message.text === text))
+}
+
+function snapshot() {
+  const sessions = []
+  const questions = []
+  for (const session of store.all()) {
+    const own = questionsOf(session)
+    const { id } = session.summary
+    sessions.push({ ...session.summary, pending: own.filter((question) => question.status === 'pending').length, job: sender.jobOf(id) })
+    questions.push(...own.map((question) => ({ ...question, sessionId: id, quote: replyQuote(question.text), options: question.options.length || question.parts.length ? question.options : yesOrNo(question.text) })))
+  }
+  sessions.sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''))
+  questions.sort((a, b) => b.at.localeCompare(a.at))
+  return { sessions, questions, signedIn }
+}
+
+function publish() {
+  const next = JSON.stringify(snapshot())
+  if (next === version) return
+  version = next
+  for (const response of listeners) response.write('data: changed\n\n')
+}
+
+async function checkSignIn() {
+  signedIn = await sender.signedIn()
+  publish()
+}
+
+checkSignIn()
+setInterval(checkSignIn, SIGN_IN_POLL_MS)
+setInterval(() => {
+  refresh().then(publish).catch((error) => console.error(error))
+}, POLL_MS)
+
+async function handle(request, response) {
+  // Transcripts hold private work, so a page on another site must not reach them by pointing its
+  // own hostname at this machine.
+  if (!HOSTS.has(request.headers.host)) return reply(response, 403, { error: 'Open the hub on localhost.' })
+  const { pathname } = new URL(request.url, `http://${request.headers.host}`)
+  const parts = pathname.split('/').filter(Boolean).map(decodeURIComponent)
+
+  if (request.method === 'GET') {
+    if (pathname === '/') return page(response)
+    if (ASSETS[pathname]) return asset(response, pathname)
+    if (pathname === '/api/events') return subscribe(request, response)
+    if (pathname === '/api/state') {
+      await refresh()
+      return reply(response, 200, snapshot())
+    }
+    if (parts[1] === 'sessions' && parts[2]) return showSession(response, parts[2])
+  }
+  if (request.method === 'POST') {
+    if (request.headers['x-hub-token'] !== TOKEN) return reply(response, 403, { error: 'Reload the page and try again.' })
+    if (pathname === '/api/questions/status') return markQuestions(response, await body(request))
+    if (parts[1] === 'sessions' && parts[3] === 'send') return sendMessage(response, parts[2], await body(request))
+    if (parts[1] === 'sessions' && parts[3] === 'stop') return reply(response, 200, { stopped: sender.stop(parts[2]) })
+  }
+  reply(response, 404, { error: 'Not found' })
+}
+
+async function showSession(response, id) {
+  await refresh()
+  const session = store.get(id)
+  if (!session) return reply(response, 404, { error: 'This session is no longer on this computer.' })
+  const { messages } = session.transcript
+  reply(response, 200, { messages: messages.slice(-MESSAGE_LIMIT), hidden: Math.max(0, messages.length - MESSAGE_LIMIT) })
+}
+
+async function markQuestions(response, { ids, status }) {
+  if (!['pending', 'solved'].includes(status)) return reply(response, 422, { error: 'Status must be pending or solved.' })
+  const known = new Set(store.all().flatMap(questionsOf).map((question) => question.id))
+  if (!Array.isArray(ids) || !ids.length || !ids.every((id) => known.has(id))) return reply(response, 404, { error: 'This question is gone. Reload the page.' })
+  const at = new Date().toISOString()
+  await journal.addMarks(...ids.map((id) => ({ id, status, at })))
+  publish()
+  reply(response, 200, { ok: true })
+}
+
+async function sendMessage(response, id, { text, questionId, composer }) {
+  await refresh()
+  const session = store.get(id)
+  if (!session) return reply(response, 404, { error: 'This session is no longer on this computer.' })
+  if (typeof text !== 'string' || !text.trim()) return reply(response, 422, { error: 'Write a message first.' })
+  const question = questionId && questionsOf(session).find((other) => other.id === questionId)
+  if (questionId && !question) return reply(response, 409, { error: 'This question is gone. Reload the page.' })
+  const message = (question ? replyQuote(question.text) : '') + text.trim()
+  const { state, link } = session.summary
+  try {
+    if (link && !(state === 'closed' && signedIn) && sender.jobOf(id)?.state !== 'running') {
+      await typist.type({ text: message, link, sessionId: id, cliSessionId: session.cliSessionId })
+      if (question) await journal.addMarks({ id: question.id, status: 'solved', at: new Date().toISOString(), answer: text.trim() })
+      publish()
+      return reply(response, 200, { delivered: true })
+    }
+    await sender.send({
+      sessionId: id,
+      cliSessionId: session.cliSessionId,
+      cwd: session.cwd,
+      permissionMode: session.permissionMode,
+      composer: String(composer),
+      draft: text,
+      text: message
+    })
+    reply(response, 202, { ok: true })
+  } catch (error) {
+    if (!(error instanceof SendError)) throw error
+    reply(response, 409, { error: error.message })
+  }
+}
+
+function subscribe(request, response) {
+  response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+  response.write('retry: 2000\n\n')
+  listeners.add(response)
+  request.on('close', () => listeners.delete(response))
+}
+
+async function page(response) {
+  const html = (await readFile(path.join(ROOT, 'public/index.html'), 'utf8')).replace('{{token}}', TOKEN)
+  response.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+  })
+  response.end(html)
+}
+
+async function asset(response, pathname) {
+  const content = await readFile(path.join(ROOT, 'public', pathname))
+  response.writeHead(200, { 'content-type': `${ASSETS[pathname]}; charset=utf-8`, 'cache-control': 'no-store' })
+  response.end(content)
+}
+
+async function body(request) {
+  let text = ''
+  for await (const chunk of request) {
+    text += chunk
+    if (text.length > 1_000_000) throw new Error('Message too long')
+  }
+  return JSON.parse(text || '{}')
+}
+
+function reply(response, status, value) {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  response.end(JSON.stringify(value))
+}
+
+await refresh()
+await sender.recover()
+
+const server = createServer((request, response) => {
+  handle(request, response).catch((error) => {
+    console.error(error)
+    if (response.headersSent) response.end()
+    else reply(response, 500, { error: error.message })
+  })
+})
+server.on('error', (error) => {
+  console.error(error.code === 'EADDRINUSE' ? `Port ${PORT} is taken. The hub may already be running at http://localhost:${PORT}, or start it with PORT=4124 npm start.` : error)
+  process.exit(1)
+})
+server.listen(PORT, '127.0.0.1', () => console.log(`Session hub: http://localhost:${PORT}`))

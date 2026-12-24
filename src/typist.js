@@ -1,0 +1,66 @@
+// Sends a message to a session the Claude app has open, through a small helper app that pastes it
+// there and presses Return. The helper is an app of its own so that the macOS permission to press
+// keys goes to it alone, and not to the terminal or app the hub was started from.
+import { execFile } from 'node:child_process'
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { SendError } from './send.js'
+import { CLAUDE_DIR, DESKTOP_DIR } from './sessions.js'
+
+const run = promisify(execFile)
+const SOURCE = fileURLToPath(new URL('../typist/', import.meta.url))
+const APP = path.join(SOURCE, 'Claude Hub Typist.app')
+// What the Claude app calls its message box.
+const MESSAGE_BOX = 'Prompt'
+const TIMEOUT_MS = 40_000
+const NEEDS_PERMISSION = 'macOS has to allow this once: System Settings, Privacy & Security, Accessibility, then turn on "Claude Hub Typist" and send again.'
+
+export function createTypist({ launch = launchApp } = {}) {
+  let busy = false
+  return {
+    // Resolves once the message has left the message box.
+    async type({ text, link, sessionId, cliSessionId }) {
+      if (busy) throw new SendError('The hub is still sending your last message in the Claude app.')
+      busy = true
+      try {
+        const result = await launch({ text, link, sessionId, cliSessionId, desktopDir: DESKTOP_DIR, liveDir: path.join(CLAUDE_DIR, 'sessions'), box: MESSAGE_BOX })
+        if (!result.ok) throw new SendError(result.code === 'permission' ? NEEDS_PERMISSION : result.error)
+      } finally {
+        busy = false
+      }
+    }
+  }
+}
+
+async function launchApp(job) {
+  await build()
+  const folder = await mkdtemp(path.join(tmpdir(), 'claude-hub-'))
+  const [jobFile, resultFile] = [path.join(folder, 'job.json'), path.join(folder, 'result.json')]
+  try {
+    await writeFile(jobFile, JSON.stringify(job))
+    // Started by `open`, the helper answers for itself when macOS checks the permission.
+    const opened = await run('open', ['-W', '-n', '-g', APP, '--args', jobFile, resultFile], { timeout: TIMEOUT_MS }).catch((error) => error)
+    // `open` also fails when the helper is done before it starts waiting, so the result decides.
+    const result = await readFile(resultFile, 'utf8').catch(() => null)
+    if (!result) throw opened instanceof Error ? opened : new Error('it left no result')
+    return JSON.parse(result)
+  } catch (error) {
+    return { ok: false, error: `The helper that types in the Claude app failed: ${error.message}` }
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+}
+
+// macOS ties the permission to this exact build, so it is built again only when its source changed.
+async function build() {
+  const binary = path.join(APP, 'Contents/MacOS/main')
+  const changedAt = async (file) => (await stat(file).catch(() => null))?.mtimeMs ?? 0
+  if ((await changedAt(binary)) > (await changedAt(path.join(SOURCE, 'main.swift')))) return
+  await mkdir(path.dirname(binary), { recursive: true })
+  await copyFile(path.join(SOURCE, 'Info.plist'), path.join(APP, 'Contents/Info.plist'))
+  await run('swiftc', ['-O', '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macos14.0`, path.join(SOURCE, 'main.swift'), '-o', binary])
+  await run('codesign', ['--force', '--sign', '-', APP])
+}
