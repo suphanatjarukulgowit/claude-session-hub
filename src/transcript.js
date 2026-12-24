@@ -40,7 +40,7 @@ export function createTranscript(sessionId) {
   function onToolUse({ id, name, input = {} }, at) {
     const picked = name === 'AskUserQuestion' && Array.isArray(input.questions) ? input.questions : []
     if (picked.length) {
-      const parts = picked.map((part) => ({ text: part.question, options: (part.options ?? []).map(({ label, description }) => ({ label, description })) }))
+      const parts = picked.map((part) => ({ text: part.question, multiSelect: Boolean(part.multiSelect), options: (part.options ?? []).map(({ label, description }) => ({ label, description })) }))
       ask(id, at, { kind: 'picker', text: parts[0].text, options: parts[0].options, parts })
       messages.push({ role: 'question', id, at, text: parts.map((part) => part.text).join('\n\n') })
     } else if (name.endsWith('__wrap_up') && input.ask) {
