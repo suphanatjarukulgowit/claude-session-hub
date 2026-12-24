@@ -37,14 +37,16 @@ export function createTranscript(sessionId) {
     }
   }
 
-  function onToolUse({ id, name, input = {} }, at) {
-    const picked = name === 'AskUserQuestion' && Array.isArray(input.questions) ? input.questions : []
+  // Claude writes the input, and a call the app turned down for its shape is in the transcript too.
+  function onToolUse({ id, name, input }, at) {
+    const picked = name === 'AskUserQuestion' ? objectsIn(input?.questions).filter((part) => isText(part.question)) : []
     if (picked.length) {
-      const parts = picked.map((part) => ({ text: part.question, multiSelect: Boolean(part.multiSelect), options: (part.options ?? []).map(({ label, description }) => ({ label, description })) }))
+      const parts = picked.map((part) => ({ text: part.question, multiSelect: Boolean(part.multiSelect), options: objectsIn(part.options).filter(({ label }) => isText(label)).map(({ label, description }) => ({ label, description })) }))
       ask(id, at, { kind: 'picker', text: parts[0].text, options: parts[0].options, parts })
       messages.push({ role: 'question', id, at, text: parts.map((part) => part.text).join('\n\n') })
-    } else if (name.endsWith('__wrap_up') && input.ask) {
-      ask(id, at, { kind: 'box', text: input.ask, options: (input.actions ?? []).map(({ label, action }) => ({ label: label ?? named(action) })) })
+    } else if (name?.endsWith('__wrap_up') && isText(input?.ask)) {
+      const labels = objectsIn(input.actions).map(({ label, action }) => label ?? (isText(action) ? named(action) : null))
+      ask(id, at, { kind: 'box', text: input.ask, options: labels.filter(isText).map((label) => ({ label })) })
       messages.push({ role: 'question', id, at, text: input.ask })
     } else if (messages.at(-1)?.role === 'steps') {
       messages.at(-1).count += 1
@@ -120,6 +122,9 @@ export function closingQuestion(text) {
 }
 
 const unbold = (text) => text.replace(/^\*\*([\s\S]*)\*\*$/, '$1').trim()
+
+const isText = (value) => typeof value === 'string' && value.trim() !== ''
+const objectsIn = (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === 'object') : [])
 
 function plainText(content) {
   if (typeof content === 'string') return content

@@ -98,7 +98,7 @@ async function readNewLines(file, entry, size) {
       position += bytesRead
       const data = Buffer.concat([rest, buffer.subarray(0, bytesRead)])
       const end = data.lastIndexOf(10) + 1
-      for (const line of data.subarray(0, end).toString('utf8').split('\n')) consume(entry, line)
+      for (const line of data.subarray(0, end).toString('utf8').split('\n')) consume(entry, line, file)
       entry.offset += end
       rest = data.subarray(end)
     }
@@ -107,7 +107,7 @@ async function readNewLines(file, entry, size) {
   }
 }
 
-function consume(entry, line) {
+function consume(entry, line, file) {
   if (!/"type":\s*"(user|assistant|attachment|custom-title|pr-link)"/.test(line)) return
   let record
   try {
@@ -121,7 +121,12 @@ function consume(entry, line) {
   if (record.cwd) entry.cwd = record.cwd
   if (record.gitBranch) entry.branch = record.gitBranch
   if (record.type === 'user' || record.type === 'assistant') entry.lastAt = record.timestamp
-  entry.log.push(record)
+  try {
+    entry.log.push(record)
+  } catch (error) {
+    // One record in a shape the hub does not know must not take every other session down with it.
+    console.error(`Skipped record ${record.uuid} in ${file}:`, error)
+  }
   entry.firstPrompt ??= entry.log.messages.find((message) => message.role === 'you')?.text
 }
 
