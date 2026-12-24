@@ -26,8 +26,9 @@ To send replies straight from the page, sign the `claude` command in once with `
 ## Main and sub sessions
 
 Sessions are nested as in the app's sidebar: one that another session started sits under it, unless you
-moved it to the top level. Projects and main sessions fold, and stay folded after you close the app. A
-folded one shows the pending count of everything under it.
+moved it to the top level. Your own sections of that sidebar come first, in the same order, then the other
+sessions by folder. An empty section is left out. Sections, folders and main sessions fold, and stay folded
+after you close the app. A folded one shows the pending count of everything under it.
 
 ## Beside the chat
 
@@ -90,8 +91,10 @@ the next start picks the reply up again.
 ## Privacy
 
 The page is served on 127.0.0.1 only and loads nothing from the internet. The hub reads
-`~/.claude/projects`, `~/.claude/sessions` and the app's `claude-code-sessions` folder, and writes only
-to its own `data/` folder: your marks, actions the app noted, and the last reply per session. These are internal files of Claude, so an update of the app can change them.
+`~/.claude/projects`, `~/.claude/sessions`, the app's `claude-code-sessions` folder and, for the sections of
+its sidebar, the app's settings file `claude_desktop_config.json`. It writes only to its own `data/`
+folder: your marks, actions the app noted, and the last reply per session. These are internal files of
+Claude, so an update of the app can change them.
 
 ## Tests
 

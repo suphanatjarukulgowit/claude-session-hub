@@ -192,3 +192,8 @@ test('answers fit only when every part has a known choice, and one unless it tak
   assert.equal(answersFit(parts, [['A'], ['C', 'D']]), true)
   for (const wrong of [undefined, [['A']], [['A'], []], [['A', 'B'], ['C']], [['A'], ['E']], [['A'], ['C', 'C']], ['A', 'C']]) assert.equal(answersFit(parts, wrong), false)
 })
+
+test("one of the app's own buttons, which has no label, is named after what it does", () => {
+  const asked = uses('mcp__ccd_turn__wrap_up', { ask: 'Open the pull request?', actions: [{ action: 'create_pr' }, { label: 'Not yet' }] })
+  assert.deepEqual(resolve([asked])[0].options.map(({ label }) => label), ['Create pr', 'Not yet'])
+})

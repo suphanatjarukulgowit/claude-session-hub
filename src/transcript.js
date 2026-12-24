@@ -44,7 +44,7 @@ export function createTranscript(sessionId) {
       ask(id, at, { kind: 'picker', text: parts[0].text, options: parts[0].options, parts })
       messages.push({ role: 'question', id, at, text: parts.map((part) => part.text).join('\n\n') })
     } else if (name.endsWith('__wrap_up') && input.ask) {
-      ask(id, at, { kind: 'box', text: input.ask, options: (input.actions ?? []).map(({ label }) => ({ label })) })
+      ask(id, at, { kind: 'box', text: input.ask, options: (input.actions ?? []).map(({ label, action }) => ({ label: label ?? named(action) })) })
       messages.push({ role: 'question', id, at, text: input.ask })
     } else if (messages.at(-1)?.role === 'steps') {
       messages.at(-1).count += 1
@@ -155,4 +155,9 @@ function pickerAnswer(record, result) {
   const answers = record.toolUseResult?.answers
   if (answers && typeof answers === 'object') return Object.values(answers).flat().join(' · ')
   return plainText(result.content)
+}
+
+// One of the app's own buttons, such as "create_pr", comes without a label.
+function named(action) {
+  return (action[0].toUpperCase() + action.slice(1)).replaceAll('_', ' ')
 }

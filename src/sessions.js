@@ -2,38 +2,43 @@
 import { open, readFile, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { readSections } from './sections.js'
 import { createTranscript } from './transcript.js'
 
 export const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR ?? path.join(homedir(), '.claude')
-export const DESKTOP_DIR = path.join(homedir(), 'Library/Application Support/Claude/claude-code-sessions')
+const APP_DIR = path.join(homedir(), 'Library/Application Support/Claude')
+export const DESKTOP_DIR = path.join(APP_DIR, 'claude-code-sessions')
+const SETTINGS_FILE = path.join(APP_DIR, 'claude_desktop_config.json')
 const LIVE_STATES = { busy: 'working', waiting: 'waiting', idle: 'open' }
 const CHUNK = 8 * 1024 * 1024
 
-export function createSessionStore({ claudeDir = CLAUDE_DIR, desktopDir = DESKTOP_DIR } = {}) {
+export function createSessionStore({ claudeDir = CLAUDE_DIR, desktopDir = DESKTOP_DIR, settingsFile = SETTINGS_FILE } = {}) {
   const transcripts = new Map()
   const metadata = new Map()
   let sessions = new Map()
   let refreshing = null
 
   async function load() {
-    const [files, desktop, live] = await Promise.all([transcriptFiles(claudeDir), desktopSessions(desktopDir, metadata), liveProcesses(claudeDir)])
+    const [files, desktop, live, sectionOf = () => null] = await Promise.all([
+      transcriptFiles(claudeDir), desktopSessions(desktopDir, metadata), liveProcesses(claudeDir), readCached(settingsFile, metadata, readSections)
+    ])
     const next = new Map()
     const claimed = new Set()
     for (const meta of desktop) {
       const file = files.get(meta.cliSessionId)
       claimed.add(meta.cliSessionId)
-      if (file) next.set(meta.sessionId, await build(meta, file, live))
+      if (file) next.set(meta.sessionId, await build(meta, file, live, sectionOf))
     }
     for (const [id, file] of files) {
       if (claimed.has(id)) continue
-      const session = await build({ sessionId: id, cliSessionId: id }, file, live)
+      const session = await build({ sessionId: id, cliSessionId: id }, file, live, sectionOf)
       // A desktop transcript with no metadata belongs to a session deleted in the app.
       if (transcripts.get(file).entrypoint !== 'claude-desktop') next.set(id, session)
     }
     sessions = next
   }
 
-  async function build(meta, file, live) {
+  async function build(meta, file, live, sectionOf) {
     const transcript = await readTranscript(file, meta.sessionId)
     const { needs_action: text, summarizes_uuid: uuid } = meta.postTurnSummary ?? {}
     const notedAt = text && transcript.log.timeOf(uuid)
@@ -49,6 +54,7 @@ export function createSessionStore({ claudeDir = CLAUDE_DIR, desktopDir = DESKTO
         id: meta.sessionId,
         title: meta.title || transcript.title || transcript.firstPrompt?.slice(0, 80) || 'Untitled session',
         project: projectName(meta.originCwd ?? cwd),
+        section: sectionOf(meta.sessionId),
         branch: meta.branch ?? transcript.branch ?? null,
         // A session moved to the top level in the app keeps the link, marked as detached.
         parentId: (!meta.lineageDetached && meta.spawnedFrom?.sessionId) || null,
@@ -147,12 +153,12 @@ async function desktopSessions(root, cache) {
   return found
 }
 
-async function readCached(file, cache) {
+async function readCached(file, cache, pick = (value) => value) {
   try {
     const { mtimeMs } = await stat(file)
     const cached = cache.get(file)
     if (cached?.mtimeMs === mtimeMs) return cached.value
-    const value = JSON.parse(await readFile(file, 'utf8'))
+    const value = pick(JSON.parse(await readFile(file, 'utf8')))
     cache.set(file, { mtimeMs, value })
     return value
   } catch {
@@ -187,8 +193,8 @@ function currentPullRequest(pullRequests) {
 }
 
 function projectName(folder) {
-  if (folder.includes('/scratch-workspaces/')) return 'No project'
-  return path.basename(folder.split('/.claude/worktrees/')[0]) || 'No project'
+  if (folder.includes('/scratch-workspaces/')) return 'No folder'
+  return path.basename(folder.split('/.claude/worktrees/')[0]) || 'No folder'
 }
 
 async function list(folder) {

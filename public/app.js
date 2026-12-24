@@ -10,7 +10,7 @@ let loaded = false
 const drafts = new Map(stored('drafts'))
 const replying = new Set(stored('replying'))
 const settledJobs = new Set(stored('settledJobs'))
-// Folded projects and main sessions, kept when the app is closed.
+// Folded sections, folders and main sessions, kept when the app is closed.
 const collapsed = new Set(stored('collapsed', localStorage))
 // The box whose message is being put in the Claude app, one at a time.
 let typing = null
@@ -591,12 +591,20 @@ function countBadge(count) {
   return count ? h('span', { className: 'count', 'aria-label': `${count} pending` }, String(count)) : h('span')
 }
 
-function projectView(project, trees, currentId, searching) {
-  const id = `project:${project}`
+// Your own sections first, as in the app's sidebar, then the other sessions by their folder. A sub
+// session stays with its main session.
+function groupsOf(families) {
+  const groups = Map.groupBy(families, ({ session }) => (session.section ? `section:${session.section.id}` : `project:${session.project}`))
+  const placeOf = ({ session }) => session.section?.order ?? (session.project === 'No folder' ? Infinity : Number.MAX_VALUE)
+  return [...groups].map(([id, trees]) => ({ id, name: trees[0].session.section?.name ?? trees[0].session.project, trees, place: placeOf(trees[0]) }))
+    .sort((a, b) => (a.place === b.place ? 0 : a.place - b.place))
+}
+
+function groupView({ id, name, trees }, currentId, searching) {
   const folded = collapsed.has(id) && !searching
   return h('section', {},
-    h('h2', {}, h('button', { className: 'project', 'aria-expanded': String(!folded), 'data-key': `fold:${id}`, disabled: searching, onclick: () => toggleFold(id) },
-      h('span', { className: 'name' }, project), h('span', { className: 'chevron' }), folded && countBadge(trees.reduce((sum, tree) => sum + tree.pending, 0)))),
+    h('h2', {}, h('button', { className: 'section-head', 'aria-expanded': String(!folded), 'data-key': `fold:${id}`, disabled: searching, onclick: () => toggleFold(id) },
+      h('span', { className: 'name' }, name), h('span', { className: 'chevron' }), folded && countBadge(trees.reduce((sum, tree) => sum + tree.pending, 0)))),
     !folded && h('ul', { 'data-fold': id }, trees.map((tree) => familyView(tree, currentId, searching))))
 }
 
@@ -619,7 +627,7 @@ function renderSidebar() {
   const pending = state.questions.filter((question) => listed(question) && question.status === 'pending').length
   const words = search.toLowerCase().split(/\s+/).filter(Boolean)
   const matches = state.sessions.filter((session) =>
-    (showArchived || !session.archived) && words.every((word) => `${session.title} ${session.project} ${session.branch ?? ''} ${session.pullRequest?.number ?? ''}`.toLowerCase().includes(word)))
+    (showArchived || !session.archived) && words.every((word) => `${session.title} ${session.project} ${session.section?.name ?? ''} ${session.branch ?? ''} ${session.pullRequest?.number ?? ''}`.toLowerCase().includes(word)))
   const families = familiesOf(matches, words.length > 0)
   return [
     h('div', { className: 'side-top' },
@@ -628,7 +636,7 @@ function renderSidebar() {
       h('label', { className: 'check small' }, h('input', { type: 'checkbox', checked: showArchived, onchange: (event) => { showArchived = event.target.checked; render() } }), 'Show archived')),
     h('nav', { className: 'session-list', 'data-log': 'sidebar' },
       loaded && !families.length && h('p', { className: 'empty' }, 'No session matches.'),
-      [...Map.groupBy(families, ({ session }) => session.project)].map(([project, trees]) => projectView(project, trees, id, words.length > 0)))
+      groupsOf(families).map((group) => groupView(group, id, words.length > 0)))
   ]
 }
 

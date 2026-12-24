@@ -40,11 +40,11 @@ h1, h2, h3, p { margin: 0; }
 .fold { flex: none; width: 22px; margin: 7px -4px 0 0; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--muted); line-height: 22px; }
 .fold:hover:not(:disabled) { background: var(--raised); color: var(--ink); }
 .session-list h2 { padding: 8px 0 2px; font-size: 13px; }
-.project { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-weight: 600; text-align: left; }
-.project:hover:not(:disabled) { background: var(--raised); color: var(--ink); }
-.project:disabled, .fold:disabled { opacity: 1; }
-.project .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project .count { margin-left: auto; }
+.section-head { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-weight: 600; text-align: left; }
+.section-head:hover:not(:disabled) { background: var(--raised); color: var(--ink); }
+.section-head:disabled, .fold:disabled { opacity: 1; }
+.section-head .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.section-head .count { margin-left: auto; }
 .chevron { flex: none; display: inline-block; width: 11px; height: 11px; background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 2 4 4-4 4'/%3E%3C/svg%3E") center / contain no-repeat; }
 [aria-expanded="true"] > .chevron { transform: rotate(90deg); }
 .session { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; flex: 1; min-width: 0; padding: 8px; border: 0; border-radius: 8px; background: none; text-align: left; }
