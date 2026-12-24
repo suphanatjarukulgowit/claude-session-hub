@@ -112,7 +112,8 @@ final class Screen {
   let app: AXUIElement
   private let openedAt: Date
 
-  init(_ job: Job) throws {
+  // Keys reach the message box only in the app in front. Buttons can be pressed behind another app.
+  init(_ job: Job, inFront: Bool) throws {
     guard let link = URL(string: job.link), link.scheme == "claude" else { throw Failure(code: "link", message: "This session has no link.") }
     let started = Date()
     NSWorkspace.shared.open(link)
@@ -125,14 +126,19 @@ final class Screen {
     app = AXUIElementCreateApplication(running.processIdentifier)
     // Without this the app describes nothing inside its window.
     AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-    guard wait(8, until: isShown) else { throw Failure(code: "session", message: "The Claude app did not show that session.") }
+    guard wait(8, until: { isShown() && (!inFront || isInFront()) }) else {
+      throw Failure(code: "session", message: isShown() ? "Another app came to the front while the hub was sending, so nothing was sent. Send it again and wait a moment." : "The Claude app did not show that session.")
+    }
   }
 
-  var window: AXUIElement? { attribute(app, kAXFocusedWindowAttribute).map { $0 as! AXUIElement } }
+  var window: AXUIElement? {
+    (attribute(app, kAXFocusedWindowAttribute) ?? attribute(app, kAXMainWindowAttribute)).map { $0 as! AXUIElement }
+  }
+
+  func isInFront() -> Bool { attribute(app, kAXFrontmostAttribute) as? Bool == true }
 
   // The app writes down when each session was last on screen.
   func isShown() -> Bool {
-    guard attribute(app, kAXFrontmostAttribute) as? Bool == true else { return false }
     let focusedAt = { (session: [String: Any]) in (session["lastFocusedAt"] as? Double ?? 0) / 1000 }
     let latest = jsonFiles(job.desktopDir).max { focusedAt($0) < focusedAt($1) }
     guard let latest, latest["sessionId"] as? String == job.sessionId else { return false }
@@ -148,7 +154,7 @@ func isPromptOpen(_ job: Job) -> Bool {
 func send(_ text: String, _ job: Job) throws {
   let promptOpen = Failure(code: "prompt", message: "Claude is showing a prompt in that session. Answer it there first.")
   if isPromptOpen(job) { throw promptOpen }
-  let screen = try Screen(job)
+  let screen = try Screen(job, inFront: true)
 
   func messageBox() -> AXUIElement? {
     guard let focused = attribute(screen.app, kAXFocusedUIElementAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
@@ -174,7 +180,7 @@ func send(_ text: String, _ job: Job) throws {
     // Two sessions side by side have one each, and only the focused one is known to be the right one.
     if boxes.count == 1 { AXUIElementSetAttributeValue(boxes[0], kAXFocusedAttribute as CFString, kCFBooleanTrue) }
   }
-  guard wait(2, until: { messageBox() != nil }), screen.isShown(), let box = messageBox() else {
+  guard wait(2, until: { messageBox() != nil }), screen.isInFront(), screen.isShown(), let box = messageBox() else {
     throw Failure(code: "box", message: "The session's message box is not ready for typing.")
   }
   guard content(box).isEmpty else { throw Failure(code: "draft", message: "There is already text in that session's message box.") }
@@ -198,7 +204,7 @@ func send(_ text: String, _ job: Job) throws {
     throw Failure(code: "paste", message: "The message box does not hold exactly your message, so it was not sent. Check it there.")
   }
   if isPromptOpen(job) { throw promptOpen }
-  guard screen.isShown(), messageBox() == box else {
+  guard screen.isInFront(), screen.isShown(), messageBox() == box else {
     throw Failure(code: "session", message: "The Claude app moved to something else, so your message was not sent.")
   }
   press(KEY_RETURN)
@@ -267,7 +273,7 @@ func isButton(_ button: AXUIElement, for option: Question.Option) -> Bool {
 
 func answer(_ questions: [Question], _ job: Job) throws {
   guard isPromptOpen(job) else { throw Failure(code: "gone", message: "Claude is no longer waiting for this answer.") }
-  let screen = try Screen(job)
+  let screen = try Screen(job, inFront: false)
   var root: AXUIElement?
 
   func cardAt(_ root: AXUIElement) -> Card? {
@@ -343,7 +349,8 @@ do {
   guard AXIsProcessTrustedWithOptions(ask) else { throw Failure(code: "permission", message: "not allowed yet") }
   if let questions = job.questions { try answer(questions, job) } else { try send(job.text ?? "", job) }
   result = ["ok": true]
-  before?.activate()
+  // Not when you have already gone on to something else.
+  if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == CLAUDE { before?.activate() }
 } catch let failure as Failure {
   result = ["ok": false, "code": failure.code, "error": failure.message]
 } catch {
