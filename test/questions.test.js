@@ -197,3 +197,18 @@ test("one of the app's own buttons, which has no label, is named after what it d
   const asked = uses('mcp__ccd_turn__wrap_up', { ask: 'Open the pull request?', actions: [{ action: 'create_pr' }, { label: 'Not yet' }] })
   assert.deepEqual(resolve([asked])[0].options.map(({ label }) => label), ['Create pr', 'Not yet'])
 })
+
+test('a question box or picker with malformed input does not stop the reading', () => {
+  const malformed = [
+    uses('mcp__ccd_turn__wrap_up', { ask: 'Merge the first one?', actions: '[{"label":"Yes"}]' }),
+    uses('mcp__ccd_turn__wrap_up', { ask: 'Delete the old branch?', actions: [{}, null, 'Yes', { label: 'Delete' }] }),
+    uses('AskUserQuestion', { questions: [null, 'Which?', { question: 'Which colour?', options: '["Red"]' }] }),
+    uses('AskUserQuestion', null),
+    uses(undefined, {})
+  ]
+  assert.deepEqual(resolve(malformed).map(({ text, options }) => [text, options]), [
+    ['Merge the first one?', []],
+    ['Delete the old branch?', [{ label: 'Delete' }]],
+    ['Which colour?', []]
+  ])
+})
