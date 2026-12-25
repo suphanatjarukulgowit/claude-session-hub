@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import WebKit
 
 // Shows the hub's page in a window of its own. It starts the server unless one is running already,
@@ -38,7 +39,31 @@ final class Hub: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     NSApp.mainMenu = menu()
     window.makeKeyAndOrderFront(nil)
     NSApp.activate()
+    listenForShortcut()
     connect()
+  }
+
+  // Shift-Command-L, in any app. A Carbon hot key needs no permission from macOS, unlike an event monitor.
+  // It goes by the key's place on the keyboard, so it also works while another input language is on.
+  private func listenForShortcut() {
+    var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    InstallEventHandler(GetEventDispatcherTarget(), { _, _, hub in
+      guard let hub else { return OSStatus(eventNotHandledErr) }
+      MainActor.assumeIsolated { Unmanaged<Hub>.fromOpaque(hub).takeUnretainedValue().show() }
+      return noErr
+    }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), nil)
+    var hotKey: EventHotKeyRef?
+    let status = RegisterEventHotKey(
+      UInt32(kVK_ANSI_L), UInt32(cmdKey | shiftKey), EventHotKeyID(signature: 0x4855_4221, id: 1),
+      GetEventDispatcherTarget(), 0, &hotKey)
+    if status != noErr { NSLog("Shift-Command-L is not available: \(status)") }
+  }
+
+  private func show() {
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    window.makeKeyAndOrderFront(nil)
+    // Plain activate() is only a request, which macOS may turn down while another app is in front.
+    NSApp.activate(ignoringOtherApps: true)
   }
 
   func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {

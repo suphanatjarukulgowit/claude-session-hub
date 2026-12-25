@@ -14,6 +14,10 @@ https://github.com/user-attachments/assets/b11cd99e-cd12-4ef6-a459-fb4adf9df33e
 Open **Claude Session Hub** in Applications. It starts the server when none is running. Closing the window
 keeps the hub running; quitting stops the server, unless you started that one with `npm start`.
 
+**Shift-Command-L** brings the hub to the front from any app, also when its window is closed. It works while the
+hub is running, not after you quit it. It takes these keys from every other app: change `listenForShortcut` in
+`app/Hub.swift` to use different ones.
+
 `npm run app` builds the app and installs it. It needs Apple's command line tools. macOS then asks once to
 let it into your Documents folder, where this folder is. The app runs the code in this folder, so after a
 change to `server.js` or `src/` quit it and open it again. Build it again only when `app/` changed or this
