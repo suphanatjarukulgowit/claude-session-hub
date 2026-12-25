@@ -18,7 +18,7 @@ const TOKEN = randomBytes(24).toString('hex')
 const POLL_MS = 3000
 const SIGN_IN_POLL_MS = 60_000
 const MESSAGE_LIMIT = 200
-// How long you have to be still before the Claude app may come to the front.
+// How long you have to be still before the Claude app may come to the front, when it has to.
 const QUIET_MS = 1500
 const ASSETS = { '/app.js': 'text/javascript', '/style.css': 'text/css' }
 
@@ -47,7 +47,9 @@ function questionsOf({ summary: { id }, transcript }) {
 
 async function wasDelivered({ sessionId, text, startedAt }) {
   await store.refresh()
-  return Boolean(store.get(sessionId)?.transcript.messages.some((message) => message.role === 'you' && message.at >= startedAt && message.text === text))
+  // The app's message box may turn an empty line into a line break.
+  const words = (value) => value.replace(/\s+/g, ' ').trim()
+  return Boolean(store.get(sessionId)?.transcript.messages.some((message) => message.role === 'you' && message.at >= startedAt && words(message.text) === words(text ?? '')))
 }
 
 function snapshot() {
@@ -64,7 +66,7 @@ function snapshot() {
   return { sessions, questions, signedIn, pageVersion }
 }
 
-const shownJob = ({ id, kind, composer, questionId, draft, answers, state, via, attempts, error, delivered }) => ({ id, kind, composer, questionId, draft, answers, state, via, attempts, error, delivered })
+const shownJob = ({ id, kind, composer, questionId, draft, answers, state, via, attempts, needsFront, error, delivered }) => ({ id, kind, composer, questionId, draft, answers, state, via, attempts, needsFront, error, delivered })
 
 function publish() {
   const next = JSON.stringify(snapshot())
@@ -169,7 +171,7 @@ async function routeOf(job) {
   const session = store.get(job.sessionId)
   if (!session) throw new SendError('This session is no longer on this computer.')
   const { cliSessionId, cwd, permissionMode, summary: { state, link } } = session
-  const target = { link, sessionId: job.sessionId, cliSessionId }
+  const target = { link, sessionId: job.sessionId, cliSessionId, background: !job.needsFront }
   if (job.kind === 'pick') {
     return { via: 'app', run: () => {
       const question = heldOpen(session, job.questionId)

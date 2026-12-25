@@ -6,6 +6,10 @@
 // right session is on screen, its message box was empty, and no prompt is waiting there: Return would
 // answer that prompt.
 //
+// Keys reach the app only in front. With `background` set, the helper leaves whatever is in front
+// there: it presses the session's row in the sidebar, sets the text and presses Send. When that cannot
+// be done it reports `front`, with nothing sent.
+//
 // The message box is told from other text boxes, such as the app's terminal, by a label the hub passes
 // in `box`. Without one the helper types nothing and lists the labels of the text boxes it sees.
 //
@@ -19,6 +23,7 @@ import ApplicationServices
 struct Job: Decodable {
   let link, sessionId, cliSessionId, desktopDir, liveDir: String
   let text, box: String?
+  let background: Bool?
   let questions: [Question]?
 }
 
@@ -57,6 +62,8 @@ func wait(_ seconds: Double, until done: () -> Bool = { false }) -> Bool {
   } while Date() < deadline
   return done()
 }
+
+func behindFailed(_ why: String) -> Failure { Failure(code: "front", message: why) }
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
   var value: CFTypeRef?
@@ -110,10 +117,18 @@ final class Screen {
   let job: Job
   let claude: NSRunningApplication
   let app: AXUIElement
-  private let openedAt: Date
+  private var openedAt = Date()
 
   // Keys reach the message box only in the app in front. Buttons can be pressed behind another app.
   init(_ job: Job, inFront: Bool) throws {
+    if job.background == true {
+      guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: CLAUDE).first else { throw behindFailed("the Claude app is not open") }
+      (self.job, claude) = (job, running)
+      app = AXUIElementCreateApplication(running.processIdentifier)
+      AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+      try openBehind()
+      return
+    }
     guard let link = URL(string: job.link), link.scheme == "claude" else { throw Failure(code: "link", message: "This session has no link.") }
     let started = Date()
     NSWorkspace.shared.open(link)
@@ -122,7 +137,8 @@ final class Screen {
       running = NSRunningApplication.runningApplications(withBundleIdentifier: CLAUDE).first
       return running != nil
     }), let running else { throw Failure(code: "session", message: "The Claude app did not open.") }
-    (self.job, claude, openedAt) = (job, running, started)
+    (self.job, claude) = (job, running)
+    openedAt = started
     app = AXUIElementCreateApplication(running.processIdentifier)
     // Without this the app describes nothing inside its window.
     AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -131,8 +147,34 @@ final class Screen {
     }
   }
 
+  // The session's link always brings the app to the front, but its row in the sidebar does not. It is
+  // pressed even when the session seems to be on screen: the app does not write down when you leave a
+  // session for something that is not one on this Mac.
+  private func openBehind() throws {
+    let sessions = jsonFiles(job.desktopDir)
+    let title = letters(sessions.first { $0["sessionId"] as? String == job.sessionId }?["title"] as? String ?? "")
+    guard !title.isEmpty else { throw behindFailed("the session has no title") }
+    let named = sessions.filter { letters($0["title"] as? String ?? "") == title && $0["isArchived"] as? Bool != true }
+    guard named.count <= 1 else { throw behindFailed("several sessions have the same title") }
+    // You are using the app, and would have the session you are in taken away.
+    guard !isInFront() else { throw behindFailed("the Claude app is in front") }
+    var rows: [AXUIElement] = []
+    _ = wait(2) {
+      guard let window else { return false }
+      let all = search(window, key: "AXControlSearchKey", limit: 5000, roles: BUTTONS) + search(window, key: "AXLinkSearchKey", limit: 5000, roles: ["AXLink"])
+      rows = all.filter { spoken($0).contains { $0.contains(title) } }
+      return !rows.isEmpty
+    }
+    let exact = rows.filter { spoken($0).contains(title) }
+    guard exact.count == 1 else { throw behindFailed("\(exact.count) rows in the sidebar have exactly its title, and these contain it: \(rows.prefix(5).map(spoken))") }
+    guard !isInFront() else { throw behindFailed("the Claude app is in front") }
+    openedAt = Date()
+    guard AXUIElementPerformAction(exact[0], kAXPressAction as CFString) == .success else { throw behindFailed("its row in the sidebar could not be pressed") }
+    guard wait(8, until: { isShown() }) else { throw behindFailed("its row in the sidebar did not open it") }
+  }
+
   var window: AXUIElement? {
-    (attribute(app, kAXFocusedWindowAttribute) ?? attribute(app, kAXMainWindowAttribute)).map { $0 as! AXUIElement }
+    (attribute(app, kAXFocusedWindowAttribute) ?? attribute(app, kAXMainWindowAttribute) ?? elements(app, kAXWindowsAttribute).first).map { $0 as! AXUIElement }
   }
 
   func isInFront() -> Bool { attribute(app, kAXFrontmostAttribute) as? Bool == true }
@@ -151,8 +193,83 @@ func isPromptOpen(_ job: Job) -> Bool {
   jsonFiles(job.liveDir).contains { $0["sessionId"] as? String == job.cliSessionId && $0["status"] as? String == "waiting" }
 }
 
+let promptOpen = Failure(code: "prompt", message: "Claude is showing a prompt in that session. Answer it there first.")
+let draftThere = Failure(code: "draft", message: "There is already text in that session's message box.")
+
+func content(_ box: AXUIElement) -> String {
+  let value = attribute(box, kAXValueAttribute) as? String ?? ""
+  let placeholder = attribute(box, kAXPlaceholderValueAttribute) as? String ?? ""
+  return letters(value) == letters(placeholder) ? "" : letters(value)
+}
+
+let SEND_NAMES: Set<String> = ["send", "sendmessage", "sendprompt", "submit"]
+
+// In the smallest part of the window around the message box that has one.
+func sendButton(near box: AXUIElement) -> AXUIElement? {
+  var parent: AXUIElement? = box
+  for _ in 0..<8 {
+    parent = parent.flatMap { attribute($0, kAXParentAttribute) }.map { $0 as! AXUIElement }
+    guard let parent else { return nil }
+    let buttons = subtree(parent).filter { attribute($0, kAXRoleAttribute) as? String == kAXButtonRole }
+    if let found = buttons.first(where: { spoken($0).contains { SEND_NAMES.contains($0.lowercased()) } }) {
+      return attribute(found, kAXEnabledAttribute) as? Bool != false ? found : nil
+    }
+  }
+  return nil
+}
+
+func sendBehind(_ text: String, _ job: Job) throws {
+  if isPromptOpen(job) { throw promptOpen }
+  let screen = try Screen(job, inFront: false)
+  var found: AXUIElement?
+  _ = wait(3) {
+    let boxes = (screen.window.map(textBoxes) ?? []).filter { labels($0).contains(job.box ?? "") }
+    // Two sessions side by side have one each.
+    found = boxes.count == 1 ? boxes[0] : nil
+    return found != nil
+  }
+  guard let box = found else { throw behindFailed("there is not exactly one message box") }
+  guard content(box).isEmpty else { throw draftThere }
+  AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+  _ = wait(1) { attribute(box, kAXFocusedAttribute) as? Bool == true }
+
+  func empty() throws {
+    if content(box).isEmpty { return }
+    AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString)
+    guard wait(2, until: { content(box).isEmpty }) else {
+      throw Failure(code: "paste", message: "Your message is in the session's message box, but it was not sent. Check it there.")
+    }
+  }
+  // Setting the text could run its lines together, which `letters` does not notice.
+  func lines(_ text: String) -> [String] { text.components(separatedBy: .newlines).map(letters).filter { !$0.isEmpty } }
+  func isIn() -> Bool { lines(attribute(box, kAXValueAttribute) as? String ?? "") == lines(text) }
+
+  if isPromptOpen(job) { throw promptOpen }
+  guard screen.isShown(), !screen.isInFront() else { throw behindFailed("you went on to something else in the Claude app") }
+  AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, text as CFString)
+  var button: AXUIElement?
+  let isReady = wait(3) {
+    button = isIn() ? sendButton(near: box) : nil
+    return button != nil
+  }
+  // The app may undo what it did not do itself.
+  _ = wait(0.4)
+  guard isReady, let button, isIn() else {
+    let why = isIn() ? "there is no Send button to press" : "the message box did not take the text as it is"
+    try empty()
+    throw behindFailed(why)
+  }
+  if isPromptOpen(job) || !screen.isShown() {
+    try empty()
+    throw isPromptOpen(job) ? promptOpen : behindFailed("another session came on screen")
+  }
+  AXUIElementPerformAction(button, kAXPressAction as CFString)
+  guard wait(4, until: { content(box).isEmpty }) else {
+    throw Failure(code: "return", message: "Your message is in the session's message box, but the Send button did not send it.")
+  }
+}
+
 func send(_ text: String, _ job: Job) throws {
-  let promptOpen = Failure(code: "prompt", message: "Claude is showing a prompt in that session. Answer it there first.")
   if isPromptOpen(job) { throw promptOpen }
   let screen = try Screen(job, inFront: true)
 
@@ -163,11 +280,6 @@ func send(_ text: String, _ job: Job) throws {
     return labels(element).contains(mark) ? element : nil
   }
   func allBoxes() -> [AXUIElement] { screen.window.map(textBoxes) ?? [] }
-  func content(_ box: AXUIElement) -> String {
-    let value = attribute(box, kAXValueAttribute) as? String ?? ""
-    let placeholder = attribute(box, kAXPlaceholderValueAttribute) as? String ?? ""
-    return letters(value) == letters(placeholder) ? "" : letters(value)
-  }
 
   guard let mark = job.box else {
     _ = wait(1.5)
@@ -183,7 +295,7 @@ func send(_ text: String, _ job: Job) throws {
   guard wait(2, until: { messageBox() != nil }), screen.isInFront(), screen.isShown(), let box = messageBox() else {
     throw Failure(code: "box", message: "The session's message box is not ready for typing.")
   }
-  guard content(box).isEmpty else { throw Failure(code: "draft", message: "There is already text in that session's message box.") }
+  guard content(box).isEmpty else { throw draftThere }
 
   let source = CGEventSource(stateID: .privateState)
   func press(_ key: CGKeyCode, _ flags: CGEventFlags = []) {
@@ -307,6 +419,7 @@ func answer(_ questions: [Question], _ job: Job) throws {
   let stuck = Failure(code: "stuck", message: "The Claude app did not take the answers, so check the question there. Some may already be picked.")
 
   guard wait(6, until: { card() != nil }) else {
+    if job.background == true { throw behindFailed("the question was not found") }
     throw Failure(code: "card", message: "The hub could not find this question in the Claude app, so nothing was picked.")
   }
   // You may have looked at a later question there already.
@@ -354,10 +467,11 @@ do {
   let job = try JSONDecoder().decode(Job.self, from: Data(contentsOf: URL(fileURLWithPath: paths[1])))
   let ask = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
   guard AXIsProcessTrustedWithOptions(ask) else { throw Failure(code: "permission", message: "not allowed yet") }
-  if let questions = job.questions { try answer(questions, job) } else { try send(job.text ?? "", job) }
+  let isBehind = job.background == true
+  if let questions = job.questions { try answer(questions, job) } else if isBehind { try sendBehind(job.text ?? "", job) } else { try send(job.text ?? "", job) }
   result = ["ok": true]
   // Not when you have already gone on to something else.
-  if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == CLAUDE { before?.activate() }
+  if !isBehind, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == CLAUDE { before?.activate() }
 } catch let failure as Failure {
   result = ["ok": false, "code": failure.code, "error": failure.message]
 } catch {

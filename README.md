@@ -68,18 +68,22 @@ text, when one of them answers it. With text already typed, a button adds its an
 | Session | What happens |
 |---|---|
 | Closed, `claude` signed in | The hub resumes it with `claude -p --resume`, in its own folder and permission mode |
-| Open in the app, or `claude` signed out | A small helper app shows the session, pastes the question with your answer, presses Return and comes back |
-| Showing a question in the app | The helper shows the session, presses the options you picked and comes back. With several questions, pick them all, then **Send answers** |
+| Open in the app, or `claude` signed out | A small helper app opens the session in the Claude app, puts the question with your answer in its message box and sends it, while you carry on in another app |
+| Showing a question in the app | The helper opens the session and presses the options you picked, in the same way. With several questions, pick them all, then **Send answers** |
 | Showing a permission prompt | Nothing is sent. You answer it in the app |
 
-The Claude app has no way for another program to send a message, so the helper, `Claude Hub Typist`, presses
-the keys. macOS asks once: System Settings, Privacy & Security, Accessibility. It is an app of its own, so
-the permission goes to it alone. It sends keys only to the Claude app, and stops without pressing Return when
-another session is on screen, the message box already had text in it, or a prompt is waiting. It finds the
-box by the label `Prompt`; if an app update renames it, change `MESSAGE_BOX` in `src/typist.js`. Changing
-`typist/main.swift` builds a new helper, which macOS asks about again; run
-`tccutil reset Accessibility local.claude-session-hub.typist` first, or it keeps refusing. **Copy and open in Claude** does it by
-hand.
+The Claude app has no way for another program to send a message, so the helper, `Claude Hub Typist`, works
+its window. macOS asks once: System Settings, Privacy & Security, Accessibility. It is an app of its own, so
+the permission goes to it alone. It touches only the Claude app, and sends nothing when another session is on
+screen, the message box already had text in it, or a prompt is waiting. It finds the box by the label
+`Prompt`; if an app update renames it, change `MESSAGE_BOX` in `src/typist.js`. Changing `typist/main.swift`
+builds a new helper, which macOS asks about again. **Copy and open in Claude** does it by hand.
+
+The Claude app stays in the background for this. It comes to the front only when the helper cannot do it from
+there: you are using the Claude app yourself, another session has the same title, the session's row is not
+showing in the sidebar, or the message box did not take the text as it is. `data/server.log` says which. The
+helper then opens the session by its link, pastes the text, presses Return and comes back. Either way the
+Claude app is left on the session it sent to.
 
 An open session is never resumed: two processes writing one transcript would split the conversation.
 Nobody can answer a permission prompt during a resumed run, so anything that would ask is denied, and
@@ -90,8 +94,8 @@ its box until it is on its way:
 
 - Replies to one session go out in order. To a closed session, the next one goes once Claude is done with the last.
 - Different closed sessions run side by side. The Claude app is handed one reply at a time.
-- The hub switches to the Claude app only after you have not touched the keyboard or mouse for 1.5 seconds, in any
-  app. That app takes a reply only in the session it has on screen, so when you switch to another session in
+- When the Claude app has to come to the front, the hub waits until you have not touched the keyboard or mouse for
+  1.5 seconds, in any app. The Claude app takes a reply only in the session it has on screen, so when you switch to another session in
   those few seconds, nothing is lost: the hub tries again at your next pause, up to four times in all.
 - A reply that fails keeps its text, says why, and does not hold up the others: **Try again**, **Edit** or **Discard**.
 
