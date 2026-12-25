@@ -49,16 +49,24 @@ test('closed sessions do not wait for each other, and the app takes one reply at
   assert.deepEqual(started, ['a', 'c', 'd', 'b'])
 })
 
-test('the app stays in the background while you are busy, and closed sessions go on', async () => {
+test('a reply goes out while you are busy, and waits for a pause only when it needs the app in front', async () => {
   let quiet = false
-  const { add, started, settled } = await setUp({ isQuiet: async () => quiet })
+  const { add, refuse, end, job, started, settled } = await setUp({ isQuiet: async () => quiet })
   await add('app1', 'a')
-  await add('s1', 'b')
   await settled()
-  assert.deepEqual(started, ['b'])
+  assert.deepEqual(started, ['a'])
+  refuse('a', 'no row', { needsFront: true })
+  await add('app2', 'b')
+  await settled()
+  assert.deepEqual([job('a').state, job('a').needsFront, job('a').attempts], ['waiting', true, 0])
+  assert.deepEqual(started, ['a', 'b'])
+  end('b')
   quiet = true
   await new Promise((resolve) => setTimeout(resolve, 400))
-  assert.deepEqual(started, ['b', 'a'])
+  assert.deepEqual(started, ['a', 'b', 'a'])
+  refuse('a', 'still no row', { needsFront: true })
+  await settled()
+  assert.equal(job('a').state, 'failed')
 })
 
 test('a reply that did not arrive is kept with its reason, lets the next one go, and can be tried again', async () => {

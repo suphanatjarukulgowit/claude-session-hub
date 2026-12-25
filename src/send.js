@@ -13,10 +13,12 @@ const PROCESS_POLL_MS = 1000
 const PERMISSION_MODES = new Set(['acceptEdits', 'plan', 'auto'])
 
 // `interrupted` when you did something in the Claude app meanwhile, so that trying again can work.
+// `needsFront` when nothing was sent because it takes the Claude app in front.
 export class SendError extends Error {
-  constructor(message, { interrupted = false } = {}) {
+  constructor(message, { interrupted = false, needsFront = false } = {}) {
     super(message)
     this.interrupted = interrupted
+    this.needsFront = needsFront
   }
 }
 

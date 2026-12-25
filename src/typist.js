@@ -1,6 +1,7 @@
-// Sends a message to a session the Claude app has open, through a small helper app that pastes it
-// there and presses Return, or picks the answers to a question Claude holds open there. The helper is an app of its own so that the macOS permission to press
-// keys goes to it alone, and not to the terminal or app the hub was started from.
+// Sends a message to a session the Claude app has open, through a small helper app that puts it there
+// and sends it, or picks the answers to a question Claude holds open there. The helper is an app of
+// its own so that the macOS permission to do this goes to it alone, and not to the terminal or app the
+// hub was started from.
 import { execFile } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -23,10 +24,14 @@ const NEEDS_PERMISSION = 'macOS has to allow this once: System Settings, Privacy
 const INTERRUPTED = new Set(['session', 'box', 'card', 'stuck'])
 
 export function createTypist({ launch = launchApp } = {}) {
-  async function run({ link, sessionId, cliSessionId }, task) {
-    const result = await launch({ link, sessionId, cliSessionId, desktopDir: DESKTOP_DIR, liveDir: path.join(CLAUDE_DIR, 'sessions'), ...task })
-    if (!result.ok) throw new SendError(result.code === 'permission' ? NEEDS_PERMISSION : result.error, { interrupted: INTERRUPTED.has(result.code) })
+  async function run({ link, sessionId, cliSessionId, background = false }, task) {
+    const result = await launch({ link, sessionId, cliSessionId, background, desktopDir: DESKTOP_DIR, liveDir: path.join(CLAUDE_DIR, 'sessions'), ...task })
+    if (result.ok) return
+    const needsFront = result.code === 'front'
+    if (needsFront) console.log(`Could not send in the background: ${result.error}.`)
+    throw new SendError(result.code === 'permission' ? NEEDS_PERMISSION : result.error, { interrupted: INTERRUPTED.has(result.code), needsFront })
   }
+  // With `background`, the app stays behind the others, or the error says `needsFront`.
   return {
     // Resolves once the message has left the message box.
     type: ({ text, ...session }) => run(session, { text, box: MESSAGE_BOX }),
@@ -63,4 +68,6 @@ async function build() {
   await copyFile(path.join(SOURCE, 'Info.plist'), path.join(APP, 'Contents/Info.plist'))
   await run('swiftc', ['-O', '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macos14.0`, path.join(SOURCE, 'main.swift'), '-o', binary])
   await run('codesign', ['--force', '--sign', '-', APP])
+  // The permission of the build before would show as given in System Settings, and still be refused.
+  await run('tccutil', ['reset', 'Accessibility', 'local.claude-session-hub.typist']).catch(() => {})
 }

@@ -27,6 +27,14 @@ test('a refused message says why, and names the macOS setting when that is what 
   await assert.rejects(refuse({ code: 'permission', error: 'x' }), /Accessibility/)
 })
 
+test('says when the app has to come to the front, which is not a failure to show', async (t) => {
+  t.mock.method(console, 'log', () => {})
+  const jobs = []
+  const { type } = createTypist({ launch: async (job) => jobs.push(job) && { ok: false, code: 'front', error: 'no row' } })
+  await assert.rejects(type({ ...message, background: true }), { needsFront: true, interrupted: false })
+  assert.equal(jobs[0].background, true)
+})
+
 test('says whether you interrupted it, which is when trying again can work', async () => {
   const refuse = (code) => createTypist({ launch: async () => ({ ok: false, code, error: 'x' }) }).type(message)
   await assert.rejects(refuse('session'), { interrupted: true })

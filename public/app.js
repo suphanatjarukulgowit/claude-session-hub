@@ -390,7 +390,7 @@ function composer(session, question, key, picker = null) {
   const why = isResuming(session)
     ? h('span', { className: 'small muted' }, 'Claude is working on your other message. This one goes next.')
     : canSend
-    ? sendsInApp(session) && h('span', { className: 'small muted' }, 'Open in the Claude app: the hub switches there once you pause, sends this and comes back.')
+    ? sendsInApp(session) && h('span', { className: 'small muted' }, 'Open in the Claude app: the hub sends this there while you carry on.')
     : !session.link && session.state !== 'closed'
       ? h('span', { className: 'small muted' }, 'This session is open in a terminal, so reply there.')
     : session.state === 'closed'
@@ -417,7 +417,7 @@ function replyView(session, job) {
     h('p', { className: 'answer' }, job.draft),
     job.state === 'failed' && h('p', { className: 'error small', role: 'alert' }, `This did not go through: ${job.error}`),
     h('div', { className: 'row' },
-      job.state === 'waiting' && [status(job.attempts ? 'Claude moved to something else. Trying again once you pause' : session.jobs.find(isOpen) === job ? 'Goes out once you pause for a moment' : 'Goes out after your other reply here'), button('Take back', () => takeBack(session, job))],
+      job.state === 'waiting' && [status(job.attempts ? 'Claude moved to something else. Trying again once you pause' : session.jobs.find(isOpen) === job ? (job.needsFront ? 'Needs the Claude app in front: goes out once you pause for a moment' : 'Goes out in a moment') : 'Goes out after your other reply here'), button('Take back', () => takeBack(session, job))],
       job.state === 'running' && (job.via === 'resume' ? [status('Claude is working on this…'), button('Stop', stop)] : status('Sending in Claude…')),
       job.state === 'failed' && [button('Try again', () => changeJob(job, 'retry')), button('Edit', () => takeBack(session, job)), button('Discard', () => changeJob(job, 'remove'))]))
 }
@@ -485,7 +485,7 @@ function questionView(question, { jump = true } = {}) {
     h('div', { className: 'row' },
       !solved && !reply && canPick && !oneClick && h('button', { className: 'button primary', 'data-key': `picks:${key}`, disabled: left > 0 || handing.has(key), onclick: () => sendPicks(session, question) }, parts.length > 1 ? 'Send answers' : 'Send answer'),
       !solved && canPick && h('a', { className: 'small', href: session.link }, 'Answer in Claude'),
-      !solved && !reply && inPicker && h('span', { className: 'small muted' }, !canPick ? 'Claude is showing this question in a terminal and takes the answer there.' : left && !oneClick ? `${plural(left, 'question')} left to pick.` : 'The hub switches to Claude, picks this once you pause, and comes back.'),
+      !solved && !reply && inPicker && h('span', { className: 'small muted' }, !canPick ? 'Claude is showing this question in a terminal and takes the answer there.' : left && !oneClick ? `${plural(left, 'question')} left to pick.` : 'The hub picks this in Claude while you carry on.'),
       !solved && !reply && !inPicker && !replying.has(key) && h('button', { className: 'button', onclick: () => choose('') }, 'Reply'),
       h('button', { className: 'button', onclick: () => mark([question], solved ? 'pending' : 'solved') }, solved ? 'Move back to pending' : 'Mark solved'),
       jump && h('a', { className: 'small', onclick: () => setTimeout(showLinkedMessage), href: `#/s/${encodeURIComponent(session.id)}/${encodeURIComponent(question.latestId.slice(session.id.length + 1))}` }, 'See it in the chat')))

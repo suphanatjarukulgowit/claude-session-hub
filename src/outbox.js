@@ -25,8 +25,8 @@ export function createOutbox({ journal, routeOf, isQuiet = async () => true, onC
     for (const job of next.values()) {
       if (job.state !== 'waiting') continue
       const route = await routeOf(job).catch((error) => ({ run: async () => { throw error } }))
-      // The app comes to the front for this, and would catch what you are typing.
-      if (route.via === 'app' && !(await isQuiet())) continue
+      // When the app has to come to the front, it would catch what you are typing.
+      if (route.via === 'app' && job.needsFront && !(await isQuiet())) continue
       // It may have been taken back or started meanwhile.
       if (find(job.id)?.state !== 'waiting' || (route.via === 'app' && appBusy)) continue
       start(job, route)
@@ -53,8 +53,10 @@ export function createOutbox({ journal, routeOf, isQuiet = async () => true, onC
     try {
       outcome = await run(job)
     } catch (error) {
-      if (error.interrupted && job.attempts < ATTEMPTS) {
-        job.state = 'waiting'
+      const isFirstInFront = error.needsFront && !job.needsFront
+      if (isFirstInFront || (error.interrupted && job.attempts < ATTEMPTS)) {
+        if (isFirstInFront) job.attempts -= 1
+        Object.assign(job, { state: 'waiting', needsFront: true })
         await journal.saveJobs()
         return onChange()
       }
@@ -89,7 +91,7 @@ export function createOutbox({ journal, routeOf, isQuiet = async () => true, onC
       const job = find(id)
       if (!job || !isLost(job)) return false
       await journal.dropJobs((other) => other === job)
-      await journal.addJob({ ...job, state: 'waiting', attempts: 0, error: null })
+      await journal.addJob({ ...job, state: 'waiting', attempts: 0, needsFront: false, error: null })
       onChange()
       pump()
       return true
