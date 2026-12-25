@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
 import { SendError } from '../src/send.js'
-import { createTypist } from '../src/typist.js'
+import { createTypist, isBuilt } from '../src/typist.js'
 
 const message = { text: 'yes', link: 'claude://claude.ai/epitaxy/local_1', sessionId: 'local_1', cliSessionId: 'abc' }
 
@@ -39,4 +42,21 @@ test('says whether you interrupted it, which is when trying again can work', asy
   const refuse = (code) => createTypist({ launch: async () => ({ ok: false, code, error: 'x' }) }).type(message)
   await assert.rejects(refuse('session'), { interrupted: true })
   for (const code of ['draft', 'paste', 'return', 'permission']) await assert.rejects(refuse(code), { interrupted: false })
+})
+
+test('the helper is built again when its source says something else, not when it only has a new date', async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'hub-'))
+  t.after(() => rm(folder, { recursive: true }))
+  const [source, binary, note] = ['main.swift', 'main', 'note'].map((name) => path.join(folder, name))
+  const files = { source, binary, note }
+  await writeFile(source, 'one')
+  assert.equal(await isBuilt(files), false)
+  await writeFile(binary, '')
+  await utimes(source, 1, 1)
+  assert.equal(await isBuilt(files), true)
+  await utimes(source, 1e10, 1e10)
+  assert.equal(await isBuilt(files), true)
+  await writeFile(source, 'two')
+  await utimes(source, 1, 1)
+  assert.equal(await isBuilt(files), false)
 })
